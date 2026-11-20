@@ -6,11 +6,11 @@
   var D = { orders: [], shipments: [], problems: [], meetings: [], stock: {}, stockList: [], stockErr: "", loadedAt: null };
   var META = {}, ITEMS = {};
   var view = "meeting", filt = { orders: "offen", problems: "offen", q: "" };
-  /* Site of this device: "berlin" gets a reduced view (open orders + own shipments), "hausen" the full app. */
+  /* Site of this device: "berlin" gets a reduced view (open orders, own shipments, problems), "hausen" the full app. */
   var SITE = null, SITE_KEY = "sfl_site";
   var NAV = {
     hausen: [["meeting", "Meeting"], ["bestellungen", "Bestellungen"], ["versand", "Versand"], ["eingang", "Wareneingang"], ["probleme", "Probleme"]],
-    berlin: [["bestellungen", "Offene Bestellungen"], ["versand", "Gesendet"]]
+    berlin: [["bestellungen", "Offene Bestellungen"], ["versand", "Gesendet"], ["probleme", "Probleme"]]
   };
   var M = { step: 0, start: null, stepStart: null };
   var loading = false, toastTimer = null;
@@ -909,7 +909,11 @@
     shipLine: function (el) { modalShipLine(el.getAttribute("data-k")); },
     confirmDate: function (el) { modalConfirmDate(el.getAttribute("data-k")); },
     shipFree: modalShipFree,
-    setSite: function (el) { setSite(el.getAttribute("data-s")); setView(); render(); },
+    setSite: function (el) {
+      setSite(el.getAttribute("data-s"));
+      if (SITE) location.hash = "#" + NAV[SITE][0][0];   /* start on the site's first tab */
+      setView(); render();
+    },
     receive: function (el) { modalReceive(el.getAttribute("data-id")); },
     receiveNew: modalReceiveNew,
     newProblem: function (el) { modalProblem(null, el.getAttribute("data-bezug"), el.getAttribute("data-kat")); },

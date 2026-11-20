@@ -16,7 +16,7 @@ aus derselben Datei/Blatt wie die Teileliste am Raspberry Pi (`Lagerübersicht P
 | Meeting | beide (Hausen moderiert) | 4 Schritte, ca. 2 min je Schritt: Kennzahlen → Bestellungen & unterwegs (mit Lager Hausen) → Eingänge & QS → Probleme & Protokoll speichern. |
 
 **Standort Berlin / Hausen:** Beim ersten Öffnen fragt die App nach dem Standort (je Gerät gespeichert, änderbar über
-„Standort“ oben). Berlin sieht nur „Offene Bestellungen“ (Karten mit „Versenden“ und „Termin bestätigen“) und „Gesendet“.
+„Standort“ oben). Berlin sieht nur „Offene Bestellungen“ (Karten mit „Versenden“ und „Termin bestätigen“), „Gesendet“ und „Probleme“.
 Hausen sieht die ganze App. Link mit `?site=berlin` bzw. `?site=hausen` stellt den Standort direkt ein,
 z. B. `https://henrikvhebel.github.io/shopfloor-hausen-berlin/?site=berlin`.
 

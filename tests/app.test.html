@@ -394,7 +394,7 @@ function scenario() {
   }).then(function () {
     var txt = $("view").textContent;
     check("site stored", localStorage.getItem("sfl_site") === "berlin");
-    check("Berlin nav has 2 tabs", qa("#nav a").length === 2 && /Offene Bestellungen/.test($("nav").textContent) && /Gesendet/.test($("nav").textContent));
+    check("Berlin nav has 3 tabs", qa("#nav a").length === 3 && /Offene Bestellungen/.test($("nav").textContent) && /Gesendet/.test($("nav").textContent) && /Probleme/.test($("nav").textContent));
     check("Berlin lands on open orders", /Offene Bestellungen aus Hausen/.test(txt));
     check("Berlin card simplified", !/Lager Hausen/.test(txt) && !/Erhalten/.test(txt) && !/Neue Bestellung/.test(txt) && /Noch zu senden/.test(txt), txt.slice(0, 300));
     check("Berlin card bright red when overdue", qa("#olist .item.late").length >= 1);
@@ -441,6 +441,21 @@ function scenario() {
     return go("#meeting");
   }).then(function () {
     check("Berlin cannot open meeting (falls back to orders)", /Offene Bestellungen aus Hausen/.test($("view").textContent));
+    return go("#probleme");
+  }).then(function () {
+    check("Berlin sees Probleme tab", /Problemkarten/.test($("view").textContent));
+    click(q('#view [data-act="newProblem"]'));
+    var f = q('#modal form');
+    check("Berlin problem defaults to Standort Berlin", f.querySelector("[name=standort]").value === "Berlin");
+    setv(f.querySelector("[name=problem]"), "Interne QS: Schweissnaht Test");
+    setv(f.querySelector("[name=verantwortlich]"), "Produktion Berlin (Test)");
+    submit(f);
+    return idle();
+  }).then(function () {
+    var p = dataRows("tblProbleme"), r = p[p.length - 1];
+    check("Berlin problem written", cell("tblProbleme", r, "problem") === "Interne QS: Schweissnaht Test" && cell("tblProbleme", r, "standort") === "Berlin" && cell("tblProbleme", r, "status") === "offen",
+      JSON.stringify(r));
+    check("Berlin problem listed", /Interne QS: Schweissnaht Test/.test($("view").textContent));
   });
 }
 
