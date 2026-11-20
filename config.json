@@ -22,6 +22,7 @@
   "refresh_seconds": 60,
   "meeting_step_minutes": 2,
   "due_soon_days": 3,
+  "kpi_show": ["kpi_otd", "kpi_menge", "kpi_qs", "kpi_probleme"],
   "kpi_targets": {
     "otd_min": 0.95,
     "qty_min": 0.98,

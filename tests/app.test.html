@@ -13,6 +13,7 @@ var LOG = [], FAILS = 0;
 function check(name, cond, extra) { if (!cond) FAILS++; LOG.push((cond ? "PASS " : "FAIL ") + name + (cond || extra === undefined ? "" : "  -> " + extra)); }
 window.addEventListener("error", function (e) { FAILS++; LOG.push("FAIL window error: " + e.message); });
 window.confirm = function () { return true; };
+try { localStorage.setItem("sfl_site", "hausen"); } catch (e) { /* ignore */ }
 
 var realFetch = window.fetch.bind(window);
 var SHOP = "https://example.invalid/shopfloor.xlsx", STOCK = "https://example.invalid/lager.xlsx";
@@ -22,7 +23,7 @@ var CONFIG = {
   redirect_uri: "", shopfloor_share_link: SHOP,
   stock: { share_link: STOCK, sheet_name: "Lagerübersicht Pi", header_row: 1, id_column: "S-Nr.:", name_column: "Artikelbezeichnung",
            qty_column: "Bestand", min_column: "Mindestbestand", unit_column: "Einheit" },
-  refresh_seconds: 60, meeting_step_minutes: 2,
+  refresh_seconds: 60, meeting_step_minutes: 2, kpi_show: ["kpi_otd", "kpi_menge", "kpi_qs", "kpi_probleme"],
   kpi_targets: { otd_min: 0.95, qty_min: 0.98, qs_min: 0.98, with_order_min: 1, qs_open_max: 0, overdue_max: 0, problems_open_max: 5 }
 };
 var TABLES = {}, STOCKVALS = [
@@ -160,7 +161,8 @@ function scenario() {
   var T = today(), past = SFL.addDays(T, -5), BH = SFL.DIR_BH, lid1, lid2;
   return waitFor(function () { return /Stand/.test($("info").textContent); }, "first load").then(idle).then(function () {
     check("meeting view shown first", /Shopfloor-Meeting/.test($("view").textContent));
-    check("7 KPI tiles", qa(".kpi").length === 7, qa(".kpi").length);
+    check("4 KPI tiles (kpi_show)", qa(".kpi").length === 4, qa(".kpi").length);
+    check("Hausen nav has 5 tabs", qa("#nav a").length === 5, qa("#nav a").length);
     check("info shows user", /Test Hausen/.test($("info").textContent));
     check("no stock error", !/Lagerliste Hausen nicht lesbar/.test($("view").textContent), $("view").textContent.slice(0, 200));
 
@@ -351,18 +353,17 @@ function scenario() {
     check("step 2 shows open 4711/1 overdue", /4711 \/ 1/.test(txt) && /Überfällig/.test(txt));
     check("step 2: overdue wins over partly delivered (bright red)", qa("#view .item.late").some(function (e) { return /4711 \/ 1 –/.test(e.textContent) && !e.classList.contains("part"); }));
     check("step 2 hides delivered 4711/2", !/4711 \/ 2 –/.test(txt));
+    check("step 2 also shows in-transit lid2", new RegExp(lid2).test(txt));
     click(q('[data-act="mstep"][data-i="2"]'));
-    check("step 3 shows in-transit lid2", new RegExp(lid2).test($("view").textContent));
-    click(q('[data-act="mstep"][data-i="3"]'));
     txt = $("view").textContent;
-    check("step 4 shows receipts with checker", new RegExp(lid1).test(txt) && /Test Hausen/.test(txt));
-    click(q('[data-act="mstep"][data-i="4"]'));
-    check("step 5 shows problem", /Kratzer an Rahmenrohr/.test($("view").textContent));
+    check("step 3 shows receipts with checker", new RegExp(lid1).test(txt) && /Test Hausen/.test(txt));
+    click(q('[data-act="mstep"][data-i="3"]'));
+    check("step 4 shows problem and save form", /Kratzer an Rahmenrohr/.test($("view").textContent) && q('form[data-form="saveMeeting"]'));
     click(q('[data-act="probStatus"][data-s="in Arbeit"]'));
     return idle();
   }).then(function () {
     check("problem status in Arbeit", cell("tblProbleme", dataRows("tblProbleme")[0], "status") === "in Arbeit");
-    click(q('[data-act="mstep"][data-i="5"]'));
+    check("still on step 4 after refresh", /4\/4 Probleme & Abschluss/.test($("view").textContent));
     var f = q('form[data-form="saveMeeting"]');
     setv(f.querySelector("[name=teilnehmer]"), "Test Hausen, Test Berlin");
     setv(f.querySelector("[name=notizen]"), "Berlin bestätigt Termin für 4711/1 (Test)");
@@ -373,7 +374,7 @@ function scenario() {
     check("meeting row written", m.length === 1);
     check("meeting KPI snapshot", m.length && cell("tblMeetings", m[0], "kpi_ueberfaellig") === 1 && /%|–/.test(String(cell("tblMeetings", m[0], "kpi_qs"))),
       m.length ? JSON.stringify(m[0]) : "");
-    check("meeting resets to step 1", /1\/6 Kennzahlen/.test($("view").textContent));
+    check("meeting resets to step 1", /1\/4 Kennzahlen/.test($("view").textContent));
 
     /* 6. problem done */
     return go("#probleme");
@@ -384,6 +385,62 @@ function scenario() {
     var p = dataRows("tblProbleme")[0];
     check("problem erledigt + date", cell("tblProbleme", p, "status") === "erledigt" && SFL.normDate(cell("tblProbleme", p, "erledigt_am")) === T);
     check("open filter now empty", /Keine Problemkarten/.test($("view").textContent));
+
+    /* 7. Berlin view: switch site */
+    click($("site"));
+    check("site chooser shown", /Standort wählen/.test($("view").textContent) && qa("#nav a").length === 0);
+    click(q('[data-act="setSite"][data-s="berlin"]'));
+    return sleep(120);
+  }).then(function () {
+    var txt = $("view").textContent;
+    check("site stored", localStorage.getItem("sfl_site") === "berlin");
+    check("Berlin nav has 2 tabs", qa("#nav a").length === 2 && /Offene Bestellungen/.test($("nav").textContent) && /Gesendet/.test($("nav").textContent));
+    check("Berlin lands on open orders", /Offene Bestellungen aus Hausen/.test(txt));
+    check("Berlin card simplified", !/Lager Hausen/.test(txt) && !/Erhalten/.test(txt) && !/Neue Bestellung/.test(txt) && /Noch zu senden/.test(txt), txt.slice(0, 300));
+    check("Berlin card bright red when overdue", qa("#olist .item.late").length >= 1);
+    check("Berlin card one status label", qa("#olist .item")[0].querySelectorAll(".chip").length <= 2);
+    var b = q('[data-act="shipLine"][data-k="4711|3"]');
+    check("Versenden button on 4711/3", !!b);
+    click(b);
+    var f = q('#modal form');
+    check("ship dialog prefilled with open qty", f.querySelector("[name=menge]").value === "1", f.querySelector("[name=menge]").value);
+    setv(f.querySelector("[name=tracking]"), "DHL-TEST-9");
+    submit(f);
+    return idle();
+  }).then(function () {
+    var rows = dataRows("tblLieferungen"), r = rows[rows.length - 1];
+    check("Berlin shipment written", String(cell("tblLieferungen", r, "bestellnr")) === "4711" && cell("tblLieferungen", r, "pos") === 3 &&
+      cell("tblLieferungen", r, "richtung") === SFL.DIR_BH && cell("tblLieferungen", r, "menge_versendet") === 1 && cell("tblLieferungen", r, "tracking") === "DHL-TEST-9",
+      JSON.stringify(r));
+    check("LieferID shown after Berlin ship", q("#modal .bigid") && q("#modal .bigid").textContent === cell("tblLieferungen", r, "lieferid"));
+    click(q('#modal [data-act="close"]'));
+    click(q('[data-act="confirmDate"][data-k="4711|1"]'));
+    var f = q('#modal form');
+    setv(f.querySelector("[name=bestaetigt]"), SFL.addDays(T, 5));
+    submit(f);
+    return idle();
+  }).then(function () {
+    var r = dataRows("tblBestellungen")[0];
+    check("Berlin confirmed date stored", SFL.normDate(cell("tblBestellungen", r, "bestaetigt")) === SFL.addDays(T, 5));
+    check("confirmed line no longer overdue", !/Überfällig/.test($("view").textContent) || !qa("#olist .item.late").some(function (e) { return /4711 \/ 1 –/.test(e.textContent); }));
+    click(q('[data-act="shipFree"]'));
+    var f = q('#modal form');
+    setv(f.querySelector("[name=artikel]"), "Musterkabel Test");
+    setv(f.querySelector("[name=bemerkung]"), "Muster für Test");
+    setv(f.querySelector("[name=menge]"), "2");
+    submit(f);
+    return idle();
+  }).then(function () {
+    var rows = dataRows("tblLieferungen"), r = rows[rows.length - 1];
+    check("Berlin package without order written", !cell("tblLieferungen", r, "bestellnr") && cell("tblLieferungen", r, "artikel") === "Musterkabel Test" &&
+      cell("tblLieferungen", r, "richtung") === SFL.DIR_BH, JSON.stringify(r));
+    click(q('#modal [data-act="close"]'));
+    return go("#versand");
+  }).then(function () {
+    check("Gesendet lists Berlin shipments", /Gesendet/.test($("view").textContent) && /Musterkabel Test/.test($("view").textContent) && !q('#view [data-act="receive"]'));
+    return go("#meeting");
+  }).then(function () {
+    check("Berlin cannot open meeting (falls back to orders)", /Offene Bestellungen aus Hausen/.test($("view").textContent));
   });
 }
 
@@ -395,6 +452,7 @@ function finish() {
   var show = /[?&]show=(\w+)/.exec(location.search), step = /[?&]step=(\d)/.exec(location.search);
   if (show) {
     o.style.display = "none";
+    if (/[?&]hausen=1/.test(location.search)) { click($("site")); click(q('[data-act="setSite"][data-s="hausen"]')); }
     location.hash = "#" + show[1];
     setTimeout(function () {
       if (step) click(q('[data-act="mstep"][data-i="' + step[1] + '"]'));

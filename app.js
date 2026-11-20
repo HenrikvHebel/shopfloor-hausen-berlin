@@ -6,6 +6,12 @@
   var D = { orders: [], shipments: [], problems: [], meetings: [], stock: {}, stockList: [], stockErr: "", loadedAt: null };
   var META = {}, ITEMS = {};
   var view = "meeting", filt = { orders: "offen", problems: "offen", q: "" };
+  /* Site of this device: "berlin" gets a reduced view (open orders + own shipments), "hausen" the full app. */
+  var SITE = null, SITE_KEY = "sfl_site";
+  var NAV = {
+    hausen: [["meeting", "Meeting"], ["bestellungen", "Bestellungen"], ["versand", "Versand"], ["eingang", "Wareneingang"], ["probleme", "Probleme"]],
+    berlin: [["bestellungen", "Offene Bestellungen"], ["versand", "Gesendet"]]
+  };
   var M = { step: 0, start: null, stepStart: null };
   var loading = false, toastTimer = null;
   var $ = function (id) { return document.getElementById(id); };
@@ -236,8 +242,11 @@
     return chip(l.status, c) + l.flags.map(function (f) { return chip(f, FLAG_CLS[f]); }).join("");
   }
   /* Card background = schedule (overdue / due soon / partly delivered), left border = quantity/QS issues. */
+  function bgCls(l) {
+    return S.hasFlag(l, "Überfällig") ? " late" : S.hasFlag(l, "Bald fällig") ? " soon" : (!l.done && l.received > 0) ? " part" : "";
+  }
   function lineCls(l) {
-    var bg = S.hasFlag(l, "Überfällig") ? " late" : S.hasFlag(l, "Bald fällig") ? " soon" : (!l.done && l.received > 0) ? " part" : "";
+    var bg = bgCls(l);
     if (S.hasFlag(l, "Überfällig") || S.hasFlag(l, "QS n.i.O.")) return "bad" + bg;
     if (S.hasFlag(l, "Mengenabweichung") || S.hasFlag(l, "QS offen") || S.hasFlag(l, "Verspätet")) return "warn" + bg;
     return (l.done ? "good" : "") + bg;
@@ -262,6 +271,20 @@
       g("Lager Hausen", stockHtml(l.snr)) +
       (l.order.bemerkung ? g("Bemerkung", esc(l.order.bemerkung)) : "") +
       '</div><div class="acts">' + (acts || "") + "</div></div>";
+  }
+
+  /* Berlin: only what is needed to ship – one status label, quantity still to send, due date, two big buttons. */
+  function berlinCard(l) {
+    var u = l.einheit, toSend = Math.max(0, l.open - l.transit), conf = !!S.normDate(l.order.bestaetigt);
+    var lab = S.hasFlag(l, "Überfällig") ? chip("Überfällig", "bad") : S.hasFlag(l, "Bald fällig") ? chip("Bald fällig", "bad") : chip(l.status, "");
+    return '<div class="item' + bgCls(l) + '"><div class="top"><span class="title">' + esc(l.bestellnr) + " / " + esc(l.pos) +
+      " – " + esc(l.artikel || "?") + "</span>" + lab + (S.yes(l.order.express) ? chip("Express", "info") : "") + '</div><div class="grid">' +
+      (l.lbnr ? g("LB-Nr", esc(l.lbnr)) : "") + g("Noch zu senden", qty(toSend, u)) +
+      g(conf ? "Termin (bestätigt)" : "Wunschtermin", esc(S.fmtDate(l.due) || "–") + (conf ? " ✓" : "")) +
+      (l.order.bemerkung ? g("Bemerkung", esc(l.order.bemerkung)) : "") +
+      '</div><div class="acts">' +
+      (toSend > 0 ? '<button class="btn pri" data-act="shipLine" data-k="' + esc(l.key) + '">Versenden</button>' : "") +
+      '<button class="btn" data-act="confirmDate" data-k="' + esc(l.key) + '">Termin bestätigen</button></div></div>';
   }
 
   function shipArtikel(s, lm) {
@@ -355,7 +378,13 @@
 
   /* ---------- views ---------- */
 
-  var STEPS = ["Kennzahlen", "Offene Bestellungen", "Unterwegs", "Eingänge & QS", "Probleme", "Abschluss"];
+  var STEPS = ["Kennzahlen", "Bestellungen & unterwegs", "Eingänge & QS", "Probleme & Abschluss"];
+
+  /* KPI tiles shown in the meeting (config kpi_show); all KPIs are still saved in the meeting log. */
+  function shownKpis(ks) {
+    var show = CFG.kpi_show;
+    return show && show.length ? ks.filter(function (k) { return show.indexOf(k.key) >= 0; }) : ks;
+  }
 
   function viewMeeting() {
     var ls = lines(), lm = lineMap(ls), per = S.meetingPeriod(D.meetings, today());
@@ -372,29 +401,28 @@
 
     if (M.step === 0) {
       var ks = S.kpis(ls, D.shipments, D.problems, per.from, per.to, today(), CFG.kpi_targets);
-      h += '<div class="kpis">' + ks.map(function (k) {
+      h += '<div class="kpis">' + shownKpis(ks).map(function (k) {
         var tgt = k.target === undefined ? "" : "Ziel " + (k.dir === "min" ? "≥ " : "≤ ") + (k.pct ? Math.round(k.target * 100) + " %" : k.target);
         return '<div class="kpi ' + (k.ok === null ? "" : k.ok ? "good" : "bad") + '"><div class="l">' + esc(k.label) + '</div><div class="v">' +
           esc(S.fmtKpi(k)) + '</div><div class="h">' + esc(tgt) + "<br>" + esc(k.hint) + "</div></div>";
       }).join("") + "</div>";
-      h += '<p class="muted">Liefertreue, Mengentreue, QS-Quote und Bestellbezug beziehen sich auf Eingänge Berlin → Hausen im Zeitraum.</p>';
+      h += '<p class="muted">Liefertreue, Mengentreue und QS-Quote beziehen sich auf Eingänge Berlin → Hausen im Zeitraum.</p>';
     } else if (M.step === 1) {
       var open = S.sortLines(ls.filter(function (l) { return !l.done; }));
-      h += '<p class="muted">' + open.length + " offene Positionen, davon " +
+      h += '<h3>Offene Bestellungen</h3><p class="muted">' + open.length + " offene Positionen, davon " +
         open.filter(function (l) { return S.hasFlag(l, "Überfällig"); }).length + " überfällig.</p>";
       h += list(open.map(function (l) {
         return lineCard(l, '<button class="btn sm" data-act="editOrder" data-k="' + esc(l.key) + '">Termin/Bearbeiten</button>' +
           probBtn("Bestellung " + l.bestellnr + "/" + l.pos, "Termin"));
       }), "Keine offenen Bestellpositionen.");
-    } else if (M.step === 2) {
       var tr = D.shipments.filter(function (s) { return !S.isReceived(s); }).sort(function (a, b) {
         return (a.versanddatum || "") < (b.versanddatum || "") ? -1 : 1;
       });
-      h += list(tr.map(function (s) {
+      h += "<h3>Unterwegs</h3>" + list(tr.map(function (s) {
         return shipCard(s, lm, '<button class="btn sm pri" data-act="receive" data-id="' + esc(s.lieferid) + '">Eingang erfassen</button>' +
           probBtn("Lieferung " + s.lieferid, "Termin"));
       }), "Nichts unterwegs.");
-    } else if (M.step === 3) {
+    } else if (M.step === 2) {
       var rc = D.shipments.filter(function (s) { var d = S.normDate(s.eingangsdatum); return d && d >= per.from; })
         .sort(function (a, b) { return a.eingangsdatum < b.eingangsdatum ? 1 : -1; });
       h += '<p class="muted">Eingänge seit ' + esc(S.fmtDate(per.from)) + ": " + rc.length + ". Rot = ohne Bestellbezug, QS offen oder n.i.O.</p>";
@@ -402,12 +430,11 @@
         return shipCard(s, lm, (!s.qs_ergebnis ? '<button class="btn sm pri" data-act="receive" data-id="' + esc(s.lieferid) + '">QS erfassen</button>' : "") +
           probBtn("Lieferung " + s.lieferid, s.qs_ergebnis && s.qs_ergebnis !== "i.O." ? "Qualität" : "Menge"));
       }), "Keine Eingänge im Zeitraum.");
-    } else if (M.step === 4) {
+    } else {
       h += '<div class="bar"><span class="grow muted">Offene Probleme, nach Dringlichkeit</span>' + probBtn("", "") + "</div>";
       h += list(openProblems().map(probCard), "Keine offenen Probleme.");
-    } else {
-      var ks2 = S.kpis(ls, D.shipments, D.problems, per.from, per.to, today(), CFG.kpi_targets);
-      h += '<form data-form="saveMeeting">' +
+      var ks2 = shownKpis(S.kpis(ls, D.shipments, D.problems, per.from, per.to, today(), CFG.kpi_targets));
+      h += "<h3>Abschluss</h3>" + '<form data-form="saveMeeting">' +
         field("Teilnehmer", '<input name="teilnehmer" required value="' + esc(userName()) + '">') +
         field("Notizen / Vereinbarungen", '<textarea name="notizen"></textarea>') +
         '<p class="muted">Gespeichert werden Datum, Dauer und die Kennzahlen: ' + ks2.map(function (k) { return esc(k.label + " " + S.fmtKpi(k)); }).join(" · ") + "</p>" +
@@ -418,16 +445,18 @@
 
   function orderList(ls) {
     var q = filt.q.toLowerCase();
+    var berlin = SITE === "berlin";
     var sel = ls.filter(function (l) {
-      if (filt.orders === "offen" && l.done) return false;
-      if (filt.orders === "überfällig" && !S.hasFlag(l, "Überfällig")) return false;
+      if ((berlin || filt.orders === "offen") && l.done) return false;
+      if (!berlin && filt.orders === "überfällig" && !S.hasFlag(l, "Überfällig")) return false;
       if (q && (l.bestellnr + " " + l.artikel + " " + l.snr + " " + l.lbnr).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
-    sel = filt.orders === "alle" ? sel.sort(function (a, b) {
+    sel = filt.orders === "alle" && !berlin ? sel.sort(function (a, b) {
       return a.bestellnr === b.bestellnr ? a.pos - b.pos : (a.bestellnr < b.bestellnr ? 1 : -1);
     }) : S.sortLines(sel);
     return list(sel.map(function (l) {
+      if (berlin) return berlinCard(l);
       return lineCard(l, '<button class="btn sm" data-act="editOrder" data-k="' + esc(l.key) + '">Bearbeiten</button>' +
         probBtn("Bestellung " + l.bestellnr + "/" + l.pos, ""));
     }), "Keine Positionen für diesen Filter.");
@@ -441,6 +470,34 @@
         return '<button type="button" data-act="ofilter" data-f="' + f + '"' + (filt.orders === f ? ' class="on"' : "") + ">" + esc(f[0].toUpperCase() + f.slice(1)) + "</button>";
       }).join("") + '</div><form style="flex:3;min-width:200px" onsubmit="return false"><input id="oq" placeholder="Suchen: BestellNr, Artikel, S-Nr, LB-Nr" value="' + esc(filt.q) + '"></form></div>' +
       '<div id="olist">' + orderList(ls) + "</div>";
+  }
+
+  function viewOrdersBerlin() {
+    var open = lines().filter(function (l) { return !l.done; });
+    var late = open.filter(function (l) { return S.hasFlag(l, "Überfällig"); }).length;
+    return '<h2>Offene Bestellungen aus Hausen</h2>' +
+      '<p class="muted">' + open.length + " offen" + (late ? ", davon " + late + " überfällig" : "") +
+      ". Rot = überfällig, hellrot = bald fällig, gelb = teilweise geliefert.</p>" +
+      '<form onsubmit="return false"><input id="oq" placeholder="Suchen: BestellNr, Artikel, LB-Nr" value="' + esc(filt.q) + '"></form>' +
+      '<div id="olist" style="margin-top:8px">' + orderList(lines()) + "</div>" +
+      '<p style="margin-top:16px"><button class="btn sm" data-act="shipFree">Paket ohne Bestellung melden</button></p>';
+  }
+
+  function viewShipBerlin() {
+    var lm = lineMap(lines());
+    var sent = D.shipments.filter(function (s) { return s.richtung === S.DIR_BH; })
+      .sort(function (a, b) { return (a.lieferid < b.lieferid) ? 1 : -1; }).slice(0, 20);
+    return '<div class="bar"><h2 class="grow" style="margin:0">Gesendet</h2>' +
+      '<button class="btn sm" data-act="shipFree">Paket ohne Bestellung melden</button></div>' +
+      '<p class="muted">Die letzten 20 Pakete nach Hausen.</p>' +
+      list(sent.map(function (s) { return shipCard(s, lm, ""); }), "Noch nichts gesendet.");
+  }
+
+  function viewSite() {
+    return '<div class="item" style="max-width:480px;margin:30px auto;text-align:center"><h2>Standort wählen</h2>' +
+      '<p class="muted">Wird auf diesem Gerät gespeichert. Ändern über „Standort“ oben.</p>' +
+      '<div class="bar" style="justify-content:center"><button class="btn pri" data-act="setSite" data-s="berlin">Berlin</button>' +
+      '<button class="btn pri" data-act="setSite" data-s="hausen">Hausen</button></div></div>';
   }
 
   function viewShip() {
@@ -498,10 +555,14 @@
   }
 
   function render() {
-    var v = $("view"), h;
-    Array.prototype.forEach.call(document.querySelectorAll("#nav a"), function (a) { a.className = a.getAttribute("data-v") === view ? "on" : ""; });
-    if (view === "bestellungen") h = viewOrders();
-    else if (view === "versand") h = viewShip();
+    var v = $("view"), h, berlin = SITE === "berlin";
+    $("site").textContent = "Standort: " + (SITE ? SITE.charAt(0).toUpperCase() + SITE.slice(1) : "–");
+    $("nav").innerHTML = SITE ? NAV[SITE].map(function (n) {
+      return '<a href="#' + n[0] + '" data-v="' + n[0] + '"' + (n[0] === view ? ' class="on"' : "") + ">" + esc(n[1]) + "</a>";
+    }).join("") : "";
+    if (!SITE) h = viewSite();
+    else if (view === "bestellungen") h = berlin ? viewOrdersBerlin() : viewOrders();
+    else if (view === "versand") h = berlin ? viewShipBerlin() : viewShip();
     else if (view === "eingang") h = viewIn();
     else if (view === "probleme") h = viewProblems();
     else h = viewMeeting();
@@ -577,6 +638,43 @@
       '<label class="chk f"><input type="checkbox" name="express"' + (S.yes(o.express) ? " checked" : "") + "> Express</label>" +
       '<label class="chk f"><input type="checkbox" name="abgeschlossen"' + (S.yes(o.abgeschlossen) ? " checked" : "") + "> Abgeschlossen (Rest wird nicht mehr geliefert)</label>" +
       field("Bemerkung", '<input name="bemerkung" value="' + esc(o.bemerkung) + '">')));
+  }
+
+  function findLine(key) { return lines().filter(function (x) { return x.key === key; })[0]; }
+
+  function modalShipLine(key) {
+    var l = findLine(key);
+    if (!l) return toast("Position nicht gefunden – bitte Aktualisieren.", true);
+    var toSend = Math.max(0, l.open - l.transit);
+    openModal(modalShell("Versenden: " + l.bestellnr + " / " + l.pos, "shipLine",
+      '<input type="hidden" name="key" value="' + esc(key) + '"><p class="muted">' + esc(l.artikel) + (l.lbnr ? " · LB-Nr " + esc(l.lbnr) : "") + "</p>" +
+      '<div class="row2">' + field("Menge" + (l.einheit ? " (" + l.einheit + ")" : ""), '<input name="menge" type="number" min="0" step="any" inputmode="decimal" required value="' + esc(toSend || "") + '">') +
+      field("Versanddatum", '<input name="versanddatum" type="date" required value="' + today() + '">') + "</div>" +
+      '<div class="row2">' + field("Paket/Tracking (optional)", '<input name="tracking">') +
+      '<div class="f"><label>&nbsp;</label><label class="chk"><input type="checkbox" name="express"' + (S.yes(l.order.express) ? " checked" : "") + "> Express</label></div></div>",
+      "Senden"));
+  }
+
+  function modalConfirmDate(key) {
+    var l = findLine(key);
+    if (!l) return toast("Position nicht gefunden – bitte Aktualisieren.", true);
+    openModal(modalShell("Termin bestätigen: " + l.bestellnr + " / " + l.pos, "confirmDate",
+      '<input type="hidden" name="key" value="' + esc(key) + '"><p class="muted">' + esc(l.artikel) +
+      " · Wunschtermin Hausen: " + esc(fd(l.order.wunschtermin) || "–") + "</p>" +
+      field("Wann kommt die Ware in Hausen an?", '<input name="bestaetigt" type="date" required value="' + esc(l.order.bestaetigt || l.order.wunschtermin || "") + '">'),
+      "Bestätigen"));
+  }
+
+  function modalShipFree() {
+    openModal(modalShell("Paket ohne Bestellung", "ship",
+      '<input type="hidden" name="richtung" value="' + esc(S.DIR_BH) + '"><input type="hidden" name="line" value="-">' +
+      field("Artikel", '<input name="artikel" list="stocklist" required>') +
+      field("Grund / Bezug (Pflicht)", '<input name="bemerkung" required>') +
+      '<div class="row2">' + field("Menge", '<input name="menge" type="number" min="0" step="any" inputmode="decimal" required>') +
+      field("Versanddatum", '<input name="versanddatum" type="date" required value="' + today() + '">') + "</div>" +
+      '<div class="row2">' + field("Paket/Tracking (optional)", '<input name="tracking">') +
+      '<div class="f"><label>&nbsp;</label><label class="chk"><input type="checkbox" name="express"> Express</label></div></div>' +
+      stockDatalist(), "Senden"));
   }
 
   function findShip(id) { return D.shipments.filter(function (s) { return s.lieferid === id; })[0]; }
@@ -679,6 +777,15 @@
         row.artikel = d.artikel;
       }
       return saveShipment(row, true);
+    },
+    shipLine: function (f, d) {
+      d.richtung = S.DIR_BH; d.line = d.key;
+      return FORMS.ship(f, d);
+    },
+    confirmDate: function (f, d) {
+      if (!S.normDate(d.bestaetigt)) throw new Error("Datum angeben.");
+      return updateRow("orders", function (r) { return S.lineKey(r.bestellnr, r.pos) === d.key; }, { bestaetigt: d.bestaetigt })
+        .then(function () { return afterSave("Termin bestätigt: " + S.fmtDate(S.normDate(d.bestaetigt))); });
     },
     receive: function (f, d) {
       checkReceipt(d);
@@ -799,6 +906,10 @@
     addLine: function () { $("olines").insertAdjacentHTML("beforeend", orderLineRow()); },
     rmLine: function (el) { var p = el.parentNode; if (p.parentNode.children.length > 1) p.parentNode.removeChild(p); },
     editOrder: function (el) { modalEditOrder(el.getAttribute("data-k")); },
+    shipLine: function (el) { modalShipLine(el.getAttribute("data-k")); },
+    confirmDate: function (el) { modalConfirmDate(el.getAttribute("data-k")); },
+    shipFree: modalShipFree,
+    setSite: function (el) { setSite(el.getAttribute("data-s")); setView(); render(); },
     receive: function (el) { modalReceive(el.getAttribute("data-id")); },
     receiveNew: modalReceiveNew,
     newProblem: function (el) { modalProblem(null, el.getAttribute("data-bezug"), el.getAttribute("data-kat")); },
@@ -858,6 +969,7 @@
     });
     window.addEventListener("hashchange", function () { setView(); render(); });
     $("reload").onclick = function () { loadAll(); };
+    $("site").onclick = function () { setSite(null); render(); };
     $("logout").onclick = function () { msalApp.logoutRedirect({ account: account }); };
     setInterval(tick, 1000);
     setInterval(function () {
@@ -866,8 +978,21 @@
   }
 
   function setView() {
-    var h = (location.hash || "").replace(/^#/, "");
-    view = ["meeting", "bestellungen", "versand", "eingang", "probleme"].indexOf(h) >= 0 ? h : "meeting";
+    var h = (location.hash || "").replace(/^#/, ""), nav = NAV[SITE || "hausen"];
+    var ok = nav.some(function (n) { return n[0] === h; });
+    view = ok ? h : nav[0][0];
+  }
+
+  function setSite(s) {
+    SITE = NAV[s] ? s : null;
+    try { if (SITE) localStorage.setItem(SITE_KEY, SITE); else localStorage.removeItem(SITE_KEY); } catch (e) { /* private mode */ }
+  }
+  /* ?site=berlin|hausen in the link presets the site (e.g. a separate link for Berlin). */
+  function loadSite() {
+    var m = /[?&]site=(berlin|hausen)\b/i.exec(location.search), s = null;
+    if (m) { setSite(m[1].toLowerCase()); return; }
+    try { s = localStorage.getItem(SITE_KEY); } catch (e) { s = null; }
+    SITE = NAV[s] ? s : null;
   }
 
   /* ---------- start ---------- */
@@ -884,6 +1009,7 @@
 
   function init(res) {
     CFG = res[0]; SCHEMA = res[1];
+    loadSite();
     document.title = CFG.title || document.title;
     $("title").textContent = CFG.title || "Shopfloor";
     if (!CFG.client_id || !CFG.tenant_id) throw new Error("config.json: client_id / tenant_id fehlt.");

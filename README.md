@@ -13,10 +13,17 @@ aus derselben Datei/Blatt wie die Teileliste am Raspberry Pi (`Lagerübersicht P
 | Versand | Berlin (auch Hausen → Berlin) | Jedes Paket inkl. Express wird gemeldet. Die App vergibt eine **LieferID** (`L-JJJJMMTT-NN`), die auf Lieferschein und Paket geschrieben wird. Ohne Bestellung nur mit Grund. |
 | Wareneingang | Hausen | Gezählte Menge, QS-Ergebnis (i.O./teilweise/n.i.O.), Menge i.O., **QS geprüft von**. Pakete ohne Versandmeldung können direkt erfasst werden. |
 | Probleme | beide | Problemkarten: Problem, Kategorie, Bezug, Verantwortlich, Maßnahme, Termin, Status. |
-| Meeting | beide | 6 Schritte, ca. 2 min je Schritt: Kennzahlen → offene Bestellungen (mit Lager Hausen) → unterwegs → Eingänge & QS → Probleme → Protokoll speichern. |
+| Meeting | beide (Hausen moderiert) | 4 Schritte, ca. 2 min je Schritt: Kennzahlen → Bestellungen & unterwegs (mit Lager Hausen) → Eingänge & QS → Probleme & Protokoll speichern. |
+
+**Standort Berlin / Hausen:** Beim ersten Öffnen fragt die App nach dem Standort (je Gerät gespeichert, änderbar über
+„Standort“ oben). Berlin sieht nur „Offene Bestellungen“ (Karten mit „Versenden“ und „Termin bestätigen“) und „Gesendet“.
+Hausen sieht die ganze App. Link mit `?site=berlin` bzw. `?site=hausen` stellt den Standort direkt ein,
+z. B. `https://henrikvhebel.github.io/shopfloor-hausen-berlin/?site=berlin`.
 
 Kennzahlen (Ampel, Ziele in `config.json` → `kpi_targets`): Liefertreue, Mengentreue (erhalten = versendet),
 QS-Quote, Anteil Eingänge mit Bestellbezug, Eingänge ohne QS, überfällige Positionen, offene Probleme.
+Im Meeting angezeigt werden nur die Kacheln aus `kpi_show` (Liefertreue, Mengentreue, QS-Quote, offene Probleme);
+im Meeting-Protokoll werden weiterhin alle gespeichert.
 Zeitraum = seit dem letzten gespeicherten Meeting (sonst 7 Tage).
 
 ## Dateien
