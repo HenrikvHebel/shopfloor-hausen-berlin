@@ -13,7 +13,7 @@ var LOG = [], FAILS = 0;
 function check(name, cond, extra) { if (!cond) FAILS++; LOG.push((cond ? "PASS " : "FAIL ") + name + (cond || extra === undefined ? "" : "  -> " + extra)); }
 window.addEventListener("error", function (e) { FAILS++; LOG.push("FAIL window error: " + e.message); });
 window.confirm = function () { return true; };
-try { localStorage.setItem("sfl_site", "hausen"); } catch (e) { /* ignore */ }
+try { localStorage.setItem("sfl_site", "hausen"); localStorage.removeItem("sfl_open_orders"); } catch (e) { /* ignore */ }
 
 var realFetch = window.fetch.bind(window);
 var SHOP = "https://example.invalid/shopfloor.xlsx", STOCK = "https://example.invalid/lager.xlsx";
@@ -237,6 +237,28 @@ function scenario() {
       setv($("oq"), "");
     }
     check("stock shown with min", /12 Stk \(Min 20\)/.test($("view").textContent), $("view").textContent.slice(0, 400));
+
+    /* 1-grp. positions grouped per order, collapsed by default, open state remembered */
+    var hd = qa("#olist .ohead"), body = function () { return q("#olist .obody"); };
+    check("one group header per order", hd.length === 1 && hd[0].getAttribute("data-b") === "4711", hd.length);
+    check("group collapsed by default", body().hidden === true);
+    check("group header summary", /4711/.test(hd[0].textContent) && /2 Pos\./.test(hd[0].textContent) && /Überfällig \(2\)/.test(hd[0].textContent),
+      hd[0].textContent);
+    check("overdue group header red", hd[0].classList.contains("late"));
+    click(hd[0]);
+    check("click opens group", body().hidden === false && /"4711":1/.test(localStorage.getItem("sfl_open_orders") || ""), localStorage.getItem("sfl_open_orders"));
+    setv($("oq"), "");                       /* re-renders the list */
+    check("open state survives re-render", body().hidden === false);
+    click(q("#olist .ohead"));
+    check("click closes group", body().hidden === true && !/4711/.test(localStorage.getItem("sfl_open_orders") || ""));
+    setv($("oq"), "Motorkabel");
+    check("search opens group, shows only matching position", body().hidden === false && qa("#olist .obody .item").length === 1);
+    setv($("oq"), "");
+    check("search cleared -> collapsed again", body().hidden === true);
+    click(q('[data-act="allOrders"][data-v="1"]'));
+    check("Alle aufklappen", body().hidden === false);
+    click(q('[data-act="allOrders"][data-v="0"]'));
+    check("Alle zuklappen", body().hidden === true);
     if (NOLB || NOART) return;
 
     /* 1a. edit pos 2 with a different Lieferanten-Art.-Nr.: Artikel Liste only overwritten after confirmation */
@@ -465,6 +487,9 @@ function scenario() {
     check("Berlin lands on open orders", /Offene Bestellungen aus Hausen/.test(txt));
     check("Berlin card simplified", !/Lager Hausen/.test(txt) && !/Erhalten/.test(txt) && !/Neue Bestellung/.test(txt) && /Noch zu senden/.test(txt), txt.slice(0, 300));
     check("Berlin card bright red when overdue", qa("#olist .item.late").length >= 1);
+    var bh = qa("#olist .ohead");
+    check("Berlin: grouped per order, all collapsed", bh.length >= 1 && qa("#olist .obody").every(function (b) { return b.hidden; }) &&
+      bh.length === qa("#olist .ogrp").length, bh.length);
     check("Berlin card one status label", qa("#olist .item")[0].querySelectorAll(".chip").length <= 2);
     var b = q('[data-act="shipLine"][data-k="4711|3"]');
     check("Versenden button on 4711/3", !!b);
@@ -539,6 +564,7 @@ function finish() {
     setTimeout(function () {
       if (step) click(q('[data-act="mstep"][data-i="' + step[1] + '"]'));
       if (/[?&]modal=ship/.test(location.search)) click(q('#view [data-act="receive"]'));
+      if (/[?&]open=1/.test(location.search) && q("#olist .ohead")) click(q("#olist .ohead"));
       document.title = "DONE";
     }, 200);
   } else document.title = "DONE";

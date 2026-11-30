@@ -539,11 +539,48 @@
     sel = filt.orders === "alle" && !berlin ? sel.sort(function (a, b) {
       return a.bestellnr === b.bestellnr ? a.pos - b.pos : (a.bestellnr < b.bestellnr ? 1 : -1);
     }) : S.sortLines(sel);
-    return list(sel.map(function (l) {
-      if (berlin) return berlinCard(l);
-      return lineCard(l, '<button class="btn sm" data-act="editOrder" data-k="' + esc(l.key) + '">Bearbeiten</button>' +
-        probBtn("Bestellung " + l.bestellnr + "/" + l.pos, ""));
+    /* one group per order, in the order of its most urgent position; positions inside by Pos */
+    var groups = [], byNr = {};
+    sel.forEach(function (l) {
+      if (!byNr[l.bestellnr]) { byNr[l.bestellnr] = []; groups.push(l.bestellnr); }
+      byNr[l.bestellnr].push(l);
+    });
+    return list(groups.map(function (nr) {
+      var gl = byNr[nr].slice().sort(function (a, b) { return a.pos - b.pos; });
+      var cards = gl.map(function (l) {
+        if (berlin) return berlinCard(l);
+        return lineCard(l, '<button class="btn sm" data-act="editOrder" data-k="' + esc(l.key) + '">Bearbeiten</button>' +
+          probBtn("Bestellung " + l.bestellnr + "/" + l.pos, ""));
+      });
+      return orderGroup(nr, S.sortLines(gl)[0], gl, ls, cards, !!q || !!OPEN[nr]);
     }), "Keine Positionen für diesen Filter.");
+  }
+
+  /* Collapsible order: header with summary, position cards below. Open state is kept per device. */
+  var OPEN_KEY = "sfl_open_orders", OPEN = {};
+  try { OPEN = JSON.parse(localStorage.getItem(OPEN_KEY) || "{}") || {}; } catch (e) { OPEN = {}; }
+  function saveOpen() { try { localStorage.setItem(OPEN_KEY, JSON.stringify(OPEN)); } catch (e) { /* private mode */ } }
+
+  function orderGroup(nr, urgent, gl, all, cards, open) {
+    var mine = all.filter(function (l) { return l.bestellnr === nr; });
+    var nOpen = mine.filter(function (l) { return !l.done; }).length;
+    var late = gl.filter(function (l) { return S.hasFlag(l, "Überfällig"); }).length;
+    var soon = gl.filter(function (l) { return S.hasFlag(l, "Bald fällig"); }).length;
+    var dues = gl.map(function (l) { return l.due; }).filter(function (d) { return d; }).sort();
+    var conf = gl.every(function (l) { return !!S.normDate(l.order.bestaetigt); });
+    var rem = "", lb = "";
+    gl.forEach(function (l) { rem = rem || l.order.bemerkung || ""; lb = lb || l.lbnr || ""; });
+    var chips = (late ? chip("Überfällig" + (gl.length > 1 ? " (" + late + ")" : ""), "bad") :
+                 soon ? chip("Bald fällig" + (gl.length > 1 ? " (" + soon + ")" : ""), "bad") :
+                 !nOpen ? chip("Erledigt", "good") : "") +
+      (gl.some(function (l) { return S.yes(l.order.express); }) ? chip("Express", "info") : "");
+    return '<div class="ogrp' + (open ? " open" : "") + '"><div class="ohead' + bgCls(urgent) + '" data-act="toggleOrder" data-b="' + esc(nr) + '">' +
+      '<span class="caret">▸</span><span class="title">' + esc(nr) + "</span>" + chips +
+      '<span class="muted">' + mine.length + " Pos." + (nOpen < mine.length ? " · " + nOpen + " offen" : "") +
+      (dues.length ? " · " + (conf ? "Termin " : "Wunsch ") + esc(S.fmtDate(dues[0])) + (conf ? " ✓" : "") : "") +
+      (lb ? " · LB-Nr " + esc(lb) : "") + "</span>" +
+      (rem ? '<span class="orem">' + esc(rem) + "</span>" : "") +
+      '</div><div class="obody"' + (open ? "" : " hidden") + '><div class="list">' + cards.join("") + "</div></div></div>";
   }
 
   function viewOrders() {
@@ -552,8 +589,13 @@
       '<button class="btn pri" data-act="newOrder">+ Neue Bestellung</button></div>' +
       '<div class="bar"><div class="seg" style="flex:2">' + ["offen", "überfällig", "alle"].map(function (f) {
         return '<button type="button" data-act="ofilter" data-f="' + f + '"' + (filt.orders === f ? ' class="on"' : "") + ">" + esc(f[0].toUpperCase() + f.slice(1)) + "</button>";
-      }).join("") + '</div><form style="flex:3;min-width:200px" onsubmit="return false"><input id="oq" placeholder="Suchen: BestellNr, Artikel, S-Nr, LB-Nr" value="' + esc(filt.q) + '"></form></div>' +
+      }).join("") + '</div><form style="flex:3;min-width:200px" onsubmit="return false"><input id="oq" placeholder="Suchen: BestellNr, Artikel, S-Nr, LB-Nr" value="' + esc(filt.q) + '"></form></div>' + allBtns() +
       '<div id="olist">' + orderList(ls) + "</div>";
+  }
+
+  function allBtns() {
+    return '<div class="bar"><button class="btn sm" data-act="allOrders" data-v="1">Alle aufklappen</button>' +
+      '<button class="btn sm" data-act="allOrders" data-v="0">Alle zuklappen</button></div>';
   }
 
   function viewOrdersBerlin() {
@@ -562,7 +604,7 @@
     return '<h2>Offene Bestellungen aus Hausen</h2>' +
       '<p class="muted">' + open.length + " offen" + (late ? ", davon " + late + " überfällig" : "") +
       ". Rot = überfällig, hellrot = bald fällig, gelb = teilweise geliefert.</p>" +
-      '<form onsubmit="return false"><input id="oq" placeholder="Suchen: BestellNr, Artikel, LB-Nr" value="' + esc(filt.q) + '"></form>' +
+      '<form onsubmit="return false"><input id="oq" placeholder="Suchen: BestellNr, Artikel, LB-Nr" value="' + esc(filt.q) + '"></form>' + allBtns() +
       '<div id="olist" style="margin-top:8px">' + orderList(lines()) + "</div>" +
       '<p style="margin-top:16px"><button class="btn sm" data-act="shipFree">Paket ohne Bestellung melden</button></p>';
   }
@@ -1000,6 +1042,22 @@
       }
     },
     ofilter: function (el) { filt.orders = el.getAttribute("data-f"); render(); },
+    toggleOrder: function (el) {
+      var g = el.parentNode, body = g.querySelector(".obody"), nr = el.getAttribute("data-b");
+      var open = body.hidden;
+      body.hidden = !open; g.className = "ogrp" + (open ? " open" : "");
+      if (open) OPEN[nr] = 1; else delete OPEN[nr];
+      saveOpen();
+    },
+    allOrders: function (el) {
+      var on = el.getAttribute("data-v") === "1";
+      Array.prototype.forEach.call(document.querySelectorAll("#olist .ohead"), function (h) {
+        var nr = h.getAttribute("data-b");
+        if (on) OPEN[nr] = 1; else delete OPEN[nr];
+      });
+      saveOpen();
+      $("olist").innerHTML = orderList(lines());
+    },
     pfilter: function (el) { filt.problems = el.getAttribute("data-f"); render(); },
     newOrder: modalNewOrder,
     addLine: function () { $("olines").insertAdjacentHTML("beforeend", orderLineRow()); },

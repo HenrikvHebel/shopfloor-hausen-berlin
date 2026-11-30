@@ -40,6 +40,17 @@
   .chip.good { background:var(--okbg); color:var(--ok); }
   .chip.info { background:#dbe8f8; color:var(--accent); }
   .list { display:grid; gap:8px; }
+  .ohead { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; cursor:pointer; user-select:none;
+           background:var(--card); border-radius:10px; padding:10px 12px; box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  .ohead .title { font-weight:700; font-size:17px; }
+  .ohead .caret { display:inline-block; width:1em; font-size:20px; line-height:1; transition:transform .15s; }
+  .ogrp.open .ohead .caret { transform:rotate(90deg); }
+  .ohead .orem { flex-basis:100%; font-size:14px; padding-left:1.5em; }
+  .ohead.part { background:#fff3c4; }
+  .ohead.soon { background:#fde2e1; }
+  .ohead.late { background:#ff6b63; }
+  .ohead.late .muted { color:#3b0a08; }
+  .obody { margin:8px 0 4px 18px; }
   .item { background:var(--card); border-radius:10px; padding:10px 12px; box-shadow:0 1px 3px rgba(0,0,0,.12);
           border-left:5px solid transparent; }
   .item.bad { border-left-color:var(--zerob); }
