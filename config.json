@@ -17,7 +17,13 @@
     "name_column": "Artikelbezeichnung",
     "qty_column": "Bestand",
     "min_column": "Mindestbestand",
-    "unit_column": "Einheit"
+    "unit_column": "Einheit",
+    "articles": {
+      "sheet_name": "Artikel Liste",
+      "header_row": 1,
+      "id_column": "S-Nr.:",
+      "dist_column": "Lieferanten-Art.-Nr."
+    }
   },
   "refresh_seconds": 60,
   "meeting_step_minutes": 2,

@@ -3,7 +3,7 @@
   "use strict";
 
   var CFG = null, SCHEMA = null, msalApp = null, account = null;
-  var D = { orders: [], shipments: [], problems: [], meetings: [], stock: {}, stockList: [], stockErr: "", loadedAt: null };
+  var D = { orders: [], shipments: [], problems: [], meetings: [], stock: {}, stockList: [], stockErr: "", art: {}, artErr: "", loadedAt: null };
   var META = {}, ITEMS = {};
   var view = "meeting", filt = { orders: "offen", problems: "offen", q: "" };
   /* Site of this device: "berlin" gets a reduced view (open orders, own shipments, problems), "hausen" the full app. */
@@ -215,13 +215,96 @@
     });
   }
 
+  /* Artikel Liste (stock workbook): one distributor article number per S-Nr; read here, filled in from orders. */
+  function articlesCfg() { var st = CFG.stock || {}; return st.share_link && st.articles ? st.articles : null; }
+  function loadArticles() {
+    var ac = articlesCfg();
+    if (!ac) return Promise.resolve({ map: {}, col: null, idCol: null, err: "" });
+    return workbook(CFG.stock.share_link).then(function (wb) {
+      return graph("GET", wb + "/worksheets('" + encodeURIComponent(ac.sheet_name) + "')/usedRange(valuesOnly=true)?$select=address,values");
+    }).then(function (ur) {
+      var ad = parseAddr(ur.address), vals = ur.values || [];
+      var hi = (ac.header_row || 1) - ad.r1;
+      var header = (vals[hi] || []).map(function (h) { return S.str(h).toLowerCase(); });
+      var ci = header.indexOf(String(ac.id_column).toLowerCase()), cd = header.indexOf(String(ac.dist_column).toLowerCase());
+      if (ci < 0 || cd < 0) throw new Error("Spalte '" + (ci < 0 ? ac.id_column : ac.dist_column) + "' fehlt in " + ac.sheet_name);
+      var map = {};
+      vals.slice(hi + 1).forEach(function (r, i) {
+        var id = S.str(r[ci]);
+        if (!id) return;
+        if (map[id]) map[id].dup = true;
+        else map[id] = { row: ad.r1 + hi + 1 + i, dist: S.str(r[cd]) };
+      });
+      return { map: map, col: colLetter(ad.c1 + cd), idCol: colLetter(ad.c1 + ci), err: "" };
+    }).catch(function (e) {
+      return { map: {}, col: null, idCol: null, err: String(e.message || e) };
+    });
+  }
+
+  function liefOn() { return !!(META.orders && META.orders.colType.lief_artnr); }
+
+  /* Before saving an order: fresh read of Artikel Liste; empty cells get the typed number,
+     a different existing number is only replaced after confirmation. */
+  function planDist(items) {
+    var want = items.filter(function (p) { return p.snr && p.lief; });
+    if (!want.length || !articlesCfg()) return Promise.resolve({ writes: [], notes: [] });
+    return loadArticles().then(function (a) {
+      if (a.err) return { writes: [], notes: [], err: a.err };
+      var writes = [], notes = [], seen = {};
+      want.forEach(function (p) {
+        if (seen[p.snr]) return;
+        seen[p.snr] = true;
+        var art = a.map[p.snr];
+        if (!art) { notes.push("S-Nr " + p.snr + " nicht in Artikel Liste"); return; }
+        if (art.dup) { notes.push("S-Nr " + p.snr + " mehrfach in Artikel Liste – nicht eingetragen"); return; }
+        if (art.dist === p.lief) return;
+        if (art.dist && !confirm("S-Nr " + p.snr + ": In der Artikel Liste steht Lieferanten-Art.-Nr. „" + art.dist +
+            "“, eingegeben: „" + p.lief + "“.\n\nOK = Artikel Liste überschreiben\nAbbrechen = Artikel Liste unverändert lassen")) return;
+        writes.push({ row: art.row, snr: p.snr, val: p.lief });
+      });
+      return { writes: writes, notes: notes, col: a.col, idCol: a.idCol };
+    });
+  }
+
+  /* Write planned cells; each row is re-checked (S-Nr still there) right before the write. */
+  function writeDist(plan) {
+    if (plan.err) return Promise.reject(new Error(plan.err));
+    var ac = articlesCfg();
+    return workbook(CFG.stock.share_link).then(function (wb) {
+      var ws = wb + "/worksheets('" + encodeURIComponent(ac.sheet_name) + "')";
+      return plan.writes.reduce(function (pr, w) {
+        return pr.then(function () {
+          return graph("GET", ws + "/range(address='" + plan.idCol + w.row + "')?$select=values");
+        }).then(function (rg) {
+          if (S.str(((rg.values || [])[0] || [])[0]) !== w.snr) throw new Error("Artikel Liste wurde gerade geändert (S-Nr " + w.snr + ")");
+          return graph("PATCH", ws + "/range(address='" + plan.col + w.row + "')", { values: [[cellOut("text", w.val)]] });
+        });
+      }, Promise.resolve());
+    });
+  }
+
+  /* Save order rows, then Artikel Liste; the order counts as saved even if Artikel Liste fails. */
+  function saveWithDist(plan, saveOrder, msg) {
+    return saveOrder().then(function () {
+      if (!plan.writes.length && !plan.err) return "";
+      return writeDist(plan).then(function () {
+        return plan.writes.length ? " · Lieferanten-Art.-Nr. in Artikel Liste eingetragen (" + plan.writes.length + ")" : "";
+      }, function (e) { return { err: " – Artikel Liste NICHT aktualisiert: " + (e.message || e) }; });
+    }).then(function (extra) {
+      var notes = plan.notes.length ? " · " + plan.notes.join("; ") : "";
+      if (extra && extra.err) { closeModal(); busy(false); toast(msg + extra.err + notes, true); return loadAll(); }
+      return afterSave(msg + extra + notes);
+    });
+  }
+
   function loadAll(quiet) {
     if (loading) return Promise.resolve();
     loading = true; busy(true);
-    return Promise.all([readTable("orders"), readTable("shipments"), readTable("problems"), readTable("meetings"), loadStock()])
+    return Promise.all([readTable("orders"), readTable("shipments"), readTable("problems"), readTable("meetings"), loadStock(), loadArticles()])
       .then(function (r) {
         D.orders = r[0]; D.shipments = r[1]; D.problems = r[2]; D.meetings = r[3];
         D.stock = r[4].map; D.stockList = r[4].list; D.stockErr = r[4].err;
+        D.art = r[5].map; D.artErr = r[5].err;
         D.loadedAt = new Date();
         loading = false; busy(false);
         $("info").textContent = userName() + " · Stand " + D.loadedAt.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
@@ -265,7 +348,8 @@
     var u = l.einheit;
     return '<div class="item ' + lineCls(l) + '"><div class="top"><span class="title">' + esc(l.bestellnr) + " / " + esc(l.pos) +
       " – " + esc(l.artikel || "?") + "</span>" + lineChips(l) + '</div><div class="grid">' +
-      g("S-Nr", esc(l.snr || "–")) + (l.lbnr ? g("LB-Nr", esc(l.lbnr)) : "") + g("Bestellt", qty(l.ordered, u)) + g("Erhalten (i.O.)", qty(l.received, u) + " (" + qty(l.okQty) + ")") +
+      g("S-Nr", esc(l.snr || "–")) + (l.order.lief_artnr ? g("Lieferanten-Art.-Nr.", esc(l.order.lief_artnr)) : "") +
+      (l.lbnr ? g("LB-Nr", esc(l.lbnr)) : "") + g("Bestellt", qty(l.ordered, u)) + g("Erhalten (i.O.)", qty(l.received, u) + " (" + qty(l.okQty) + ")") +
       g("Unterwegs", qty(l.transit, u)) + g("Offen", qty(l.open, u)) +
       g("Termin", esc(S.fmtDate(l.due) || "–") + (S.normDate(l.order.bestaetigt) ? " ✓" : "")) +
       g("Lager Hausen", stockHtml(l.snr)) +
@@ -449,7 +533,7 @@
     var sel = ls.filter(function (l) {
       if ((berlin || filt.orders === "offen") && l.done) return false;
       if (!berlin && filt.orders === "überfällig" && !S.hasFlag(l, "Überfällig")) return false;
-      if (q && (l.bestellnr + " " + l.artikel + " " + l.snr + " " + l.lbnr).toLowerCase().indexOf(q) < 0) return false;
+      if (q && (l.bestellnr + " " + l.artikel + " " + l.snr + " " + l.lbnr + " " + (l.order.lief_artnr || "")).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
     sel = filt.orders === "alle" && !berlin ? sel.sort(function (a, b) {
@@ -598,8 +682,9 @@
     return o;
   }
   function orderLineRow() {
-    return '<div class="ol"><input name="ol_snr" list="snrlist" placeholder="S-Nr" data-snr="1">' +
-      '<input name="ol_artikel" placeholder="Artikel" list="stocklist"><input name="ol_menge" type="number" min="0" step="any" inputmode="decimal" placeholder="Menge">' +
+    return '<div class="ol' + (liefOn() ? " lief" : "") + '"><input name="ol_snr" list="snrlist" placeholder="S-Nr" data-snr="1">' +
+      '<input name="ol_artikel" placeholder="Artikel" list="stocklist">' +
+      (liefOn() ? '<input name="ol_lief" placeholder="Lieferanten-Art.-Nr.">' : "") + '<input name="ol_menge" type="number" min="0" step="any" inputmode="decimal" placeholder="Menge">' +
       '<button class="btn sm" type="button" data-act="rmLine">✕</button></div>';
   }
 
@@ -635,6 +720,7 @@
       field("Wunschtermin", '<input name="wunschtermin" type="date" value="' + esc(o.wunschtermin) + '">') + "</div>" +
       field("Bestätigter Termin (Berlin)", '<input name="bestaetigt" type="date" value="' + esc(o.bestaetigt) + '">') +
       lbField(o.lbnr || "") +
+      (liefOn() ? field("Lieferanten-Art.-Nr.", '<input name="lief_artnr" value="' + esc(o.lief_artnr || "") + '">') : "") +
       '<label class="chk f"><input type="checkbox" name="express"' + (S.yes(o.express) ? " checked" : "") + "> Express</label>" +
       '<label class="chk f"><input type="checkbox" name="abgeschlossen"' + (S.yes(o.abgeschlossen) ? " checked" : "") + "> Abgeschlossen (Rest wird nicht mehr geliefert)</label>" +
       field("Bemerkung", '<input name="bemerkung" value="' + esc(o.bemerkung) + '">')));
@@ -732,34 +818,47 @@
   var FORMS = {
     newOrder: function (f, d) {
       var snr = f.querySelectorAll("[name=ol_snr]"), art = f.querySelectorAll("[name=ol_artikel]"), men = f.querySelectorAll("[name=ol_menge]");
+      var lie = f.querySelectorAll("[name=ol_lief]");
       var pos = [];
       for (var i = 0; i < snr.length; i++) {
-        var sn = snr[i].value.trim(), ar = art[i].value.trim(), mg = men[i].value.trim();
+        var sn = snr[i].value.trim(), ar = art[i].value.trim(), mg = men[i].value.trim(), li = lie[i] ? lie[i].value.trim() : "";
         if (!sn && !ar && !mg) continue;
         if (!ar || !S.hasNum(mg) || S.num(mg) <= 0) throw new Error("Position " + (i + 1) + ": Artikel und Menge > 0 erforderlich.");
-        pos.push({ snr: sn, artikel: ar, menge: S.num(mg), einheit: D.stock[sn] ? D.stock[sn].unit : "" });
+        pos.push({ snr: sn, artikel: ar, menge: S.num(mg), einheit: D.stock[sn] ? D.stock[sn].unit : "", lief: li });
       }
       if (!pos.length) throw new Error("Mindestens eine Position erfassen.");
-      var lb = lbValue(d);
+      var lb = lbValue(d), same = [];
       return readTable("orders").then(function (rows) {
-        var same = rows.filter(function (r) { return r.bestellnr === d.bestellnr; });
+        same = rows.filter(function (r) { return r.bestellnr === d.bestellnr; });
         if (same.length && !confirm("BestellNr " + d.bestellnr + " existiert bereits. Positionen anhängen?")) throw new Error("Abgebrochen.");
+        return planDist(pos);
+      }).then(function (plan) {
         var max = 0;
         same.forEach(function (r) { max = Math.max(max, S.num(r.pos)); });
-        return addRows("orders", pos.map(function (p, i) {
-          return { bestellnr: d.bestellnr, pos: max + i + 1, snr: p.snr, artikel: p.artikel, menge: p.menge, einheit: p.einheit,
-                   wunschtermin: d.wunschtermin, bestaetigt: "", express: d.express, abgeschlossen: false,
-                   erstellt_von: userName(), erstellt_am: today(), bemerkung: d.bemerkung, lbnr: lb };
-        }));
-      }).then(function () { return afterSave("Bestellung " + d.bestellnr + " gespeichert (" + pos.length + " Pos.)"); });
+        return saveWithDist(plan, function () {
+          return addRows("orders", pos.map(function (p, i) {
+            return { bestellnr: d.bestellnr, pos: max + i + 1, snr: p.snr, artikel: p.artikel, menge: p.menge, einheit: p.einheit,
+                     wunschtermin: d.wunschtermin, bestaetigt: "", express: d.express, abgeschlossen: false,
+                     erstellt_von: userName(), erstellt_am: today(), bemerkung: d.bemerkung, lbnr: lb, lief_artnr: p.lief };
+          }));
+        }, "Bestellung " + d.bestellnr + " gespeichert (" + pos.length + " Pos.)");
+      });
     },
     editOrder: function (f, d) {
       if (!S.hasNum(d.menge) || S.num(d.menge) <= 0) throw new Error("Menge > 0 erforderlich.");
       var patch = { menge: S.num(d.menge), wunschtermin: d.wunschtermin, bestaetigt: d.bestaetigt, express: d.express,
                     abgeschlossen: d.abgeschlossen, bemerkung: d.bemerkung }, lb = lbValue(d);
       if (lb !== undefined) patch.lbnr = lb;
-      return updateRow("orders", function (r) { return S.lineKey(r.bestellnr, r.pos) === d.key; }, patch)
-        .then(function () { return afterSave("Gespeichert."); });
+      var l = findLine(d.key), items = [];
+      if (d.lief_artnr !== undefined) {
+        patch.lief_artnr = d.lief_artnr;
+        if (l && d.lief_artnr !== (l.order.lief_artnr || "")) items = [{ snr: l.snr, lief: d.lief_artnr }];
+      }
+      return planDist(items).then(function (plan) {
+        return saveWithDist(plan, function () {
+          return updateRow("orders", function (r) { return S.lineKey(r.bestellnr, r.pos) === d.key; }, patch);
+        }, "Gespeichert.");
+      });
     },
     ship: function (f, d) {
       var bh = d.richtung === S.DIR_BH, row = { richtung: d.richtung, versanddatum: d.versanddatum, menge_versendet: S.num(d.menge),
@@ -966,6 +1065,8 @@
       if (t.getAttribute && t.getAttribute("data-snr")) {
         var s = D.stock[t.value.trim()], art = t.parentNode.querySelector("[name=ol_artikel]");
         if (s && art && !art.value) art.value = s.name;
+        var a = D.art[t.value.trim()], lf = t.parentNode.querySelector("[name=ol_lief]");
+        if (a && a.dist && lf && !lf.value) lf.value = a.dist;
       }
     });
     document.addEventListener("input", function (e) {

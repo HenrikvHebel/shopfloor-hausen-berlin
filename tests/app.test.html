@@ -22,7 +22,8 @@ var CONFIG = {
   authority_base: "https://login.example.invalid", graph_base: "https://graph.example.invalid/v1.0", scopes: ["Files.ReadWrite.All"],
   redirect_uri: "", shopfloor_share_link: SHOP,
   stock: { share_link: STOCK, sheet_name: "Lagerübersicht Pi", header_row: 1, id_column: "S-Nr.:", name_column: "Artikelbezeichnung",
-           qty_column: "Bestand", min_column: "Mindestbestand", unit_column: "Einheit" },
+           qty_column: "Bestand", min_column: "Mindestbestand", unit_column: "Einheit",
+           articles: { sheet_name: "Artikel Liste", header_row: 1, id_column: "S-Nr.:", dist_column: "Lieferanten-Art.-Nr." } },
   refresh_seconds: 60, meeting_step_minutes: 2, kpi_show: ["kpi_otd", "kpi_menge", "kpi_qs", "kpi_probleme"],
   kpi_targets: { otd_min: 0.95, qty_min: 0.98, qs_min: 0.98, with_order_min: 1, qs_open_max: 0, overdue_max: 0, problems_open_max: 5 }
 };
@@ -33,6 +34,15 @@ var TABLES = {}, STOCKVALS = [
   ["", "", "", "", "", "", ""]
 ];
 var CALLS = [];
+/* Artikel Liste in the stock workbook; ?noart=1 = column "Lieferanten-Art.-Nr." not created yet */
+var NOART = /[?&]noart=1/.test(location.search), ARTWRITES = [];
+var ARTVALS = [
+  ["S-Nr.:", "Artikelbezeichnung", "Einheit", "Lieferanten-Art.-Nr."],
+  ["", "", "", ""],
+  [1001, "Rahmenrohr Test", "Stk", ""],
+  [1002, "Motorkabel Test 2m", "Stk", "LF-2002"]
+].map(function (r) { return NOART ? r.slice(0, 3) : r; });
+function colN(l) { var n = 0; for (var i = 0; i < l.length; i++) n = n * 26 + l.charCodeAt(i) - 64; return n - 1; }
 
 /* Excel-like conversion of written values (worst case: ISO dates -> serials, digit strings -> numbers) */
 function excelIn(v) {
@@ -55,6 +65,14 @@ function mockGraph(method, url, body) {
   }
   if (path.indexOf("/drives/drive1/items/stockitem/workbook/worksheets('Lagerübersicht Pi')/usedRange(valuesOnly=true)") === 0) {
     return json({ address: "'Lagerübersicht Pi'!A1:G" + STOCKVALS.length, values: STOCKVALS });
+  }
+  if (path.indexOf("/drives/drive1/items/stockitem/workbook/worksheets('Artikel Liste')/usedRange(valuesOnly=true)") === 0) {
+    return json({ address: "'Artikel Liste'!A1:" + colL(ARTVALS[0].length - 1) + ARTVALS.length, values: ARTVALS });
+  }
+  if ((m = /^\/drives\/drive1\/items\/stockitem\/workbook\/worksheets\('Artikel Liste'\)\/range\(address='([A-Z]+)(\d+)'\)/.exec(path))) {
+    var aci = colN(m[1]), ari = parseInt(m[2], 10) - 1;
+    if (method === "GET") return json({ values: [[ARTVALS[ari] && ARTVALS[ari][aci] !== undefined ? ARTVALS[ari][aci] : ""]] });
+    if (method === "PATCH") { ARTWRITES.push(m[1] + m[2] + "=" + body.values[0][0]); ARTVALS[ari][aci] = excelIn(body.values[0][0]); return json({}); }
   }
   if ((m = /^\/drives\/drive1\/items\/shopitem\/workbook\/tables\('([^']+)'\)\/range$/.exec(path)) && method === "GET") {
     var t = TABLES[m[1]];
@@ -175,12 +193,19 @@ function scenario() {
     setv(f.querySelector("[name=wunschtermin]"), past);
     setv(f.querySelector("[name=ol_snr]"), "1001");
     check("artikel autofilled from stock", f.querySelector("[name=ol_artikel]").value === "Rahmenrohr Test", f.querySelector("[name=ol_artikel]").value);
+    if (NOLB) check("no Lieferanten-Art.-Nr. field without order column", !f.querySelector("[name=ol_lief]"));
+    else {
+      check("Lieferanten-Art.-Nr. empty when Artikel Liste has none", f.querySelector("[name=ol_lief]").value === "");
+      setv(f.querySelector("[name=ol_lief]"), "00777");
+    }
     setv(f.querySelector("[name=ol_menge]"), "10");
     if (NOLB) check("no LB-Nr field without column", !f.querySelector("[name=lbnr]"));
     else setv(f.querySelector("[name=lbnr]"), "1234/26,1235/26");
     click(q('[data-act="addLine"]'));
     var sn = f.querySelectorAll("[name=ol_snr]"), mg = f.querySelectorAll("[name=ol_menge]");
     setv(sn[1], "1002"); setv(mg[1], "4");
+    if (!NOLB) check("Lieferanten-Art.-Nr. autofilled from Artikel Liste", f.querySelectorAll("[name=ol_lief]")[1].value === (NOART ? "" : "LF-2002"),
+      f.querySelectorAll("[name=ol_lief]")[1].value);
     submit(f);
     return idle();
   }).then(function () {
@@ -189,6 +214,18 @@ function scenario() {
     check("order pos 1/2", cell("tblBestellungen", rows[0], "pos") === 1 && cell("tblBestellungen", rows[1], "pos") === 2);
     check("order einheit from stock", cell("tblBestellungen", rows[0], "einheit") === "Stk");
     check("order express N", cell("tblBestellungen", rows[0], "express") === "N");
+    if (NOLB) check("no Artikel Liste writes without order column", ARTWRITES.length === 0, ARTWRITES.join());
+    else {
+      check("order rows carry Lieferanten-Art.-Nr.", cell("tblBestellungen", rows[0], "lief_artnr") === "00777" &&
+        cell("tblBestellungen", rows[1], "lief_artnr") === (NOART ? "" : "LF-2002"), JSON.stringify(rows.map(function (r) { return cell("tblBestellungen", r, "lief_artnr"); })));
+      if (NOART) check("Artikel Liste without column: order saved, clear error", /Artikel Liste NICHT aktualisiert/.test(toastText()) && ARTWRITES.length === 0, toastText());
+      else {
+        check("empty Artikel Liste cell filled (leading zero kept)", ARTVALS[2][3] === "00777" && ARTWRITES.join() === "D3='00777", ARTWRITES.join());
+        check("existing number untouched", ARTVALS[3][3] === "LF-2002");
+        check("card shows Lieferanten-Art.-Nr.", /Lieferanten-Art\.-Nr\.00777/.test($("view").textContent));
+        check("save message mentions Artikel Liste", /in Artikel Liste eingetragen \(1\)/.test(toastText()), toastText());
+      }
+    }
     check("order list shows overdue", /Überfällig/.test($("view").textContent));
     check("overdue card bright red", qa("#olist .item.late").length === 2, qa("#olist .item.late").length);
     if (!NOLB) {
@@ -200,7 +237,37 @@ function scenario() {
       setv($("oq"), "");
     }
     check("stock shown with min", /12 Stk \(Min 20\)/.test($("view").textContent), $("view").textContent.slice(0, 400));
+    if (NOLB || NOART) return;
 
+    /* 1a. edit pos 2 with a different Lieferanten-Art.-Nr.: Artikel Liste only overwritten after confirmation */
+    window.confirm = function () { return false; };
+    click(q('[data-act="editOrder"][data-k="4711|2"]'));
+    var fe = q('#modal form');
+    check("edit form prefilled with Lieferanten-Art.-Nr.", fe.querySelector("[name=lief_artnr]").value === "LF-2002");
+    setv(fe.querySelector("[name=lief_artnr]"), "LF-9999");
+    submit(fe);
+    return idle().then(function () {
+      var rows = dataRows("tblBestellungen");
+      check("edit: order row gets new number", cell("tblBestellungen", rows[1], "lief_artnr") === "LF-9999");
+      check("edit: overwrite declined -> Artikel Liste unchanged", ARTVALS[3][3] === "LF-2002" && ARTWRITES.length === 1, ARTWRITES.join());
+      window.confirm = function () { return true; };
+      click(q('[data-act="editOrder"][data-k="4711|2"]'));
+      var fe2 = q('#modal form');
+      setv(fe2.querySelector("[name=lief_artnr]"), "LF-8888");
+      submit(fe2);
+      return idle();
+    }).then(function () {
+      check("edit: overwrite confirmed -> Artikel Liste updated", ARTVALS[3][3] === "LF-8888" && ARTWRITES.length === 2, ARTWRITES.join());
+      click(q('[data-act="editOrder"][data-k="4711|1"]'));
+      submit(q('#modal form'));
+      return idle();
+    }).then(function () {
+      check("edit without number change -> no Artikel Liste write", ARTWRITES.length === 2, ARTWRITES.join());
+      setv($("oq"), "LF-8888");
+      check("search finds Lieferanten-Art.-Nr.", qa("#olist .item").length === 1, qa("#olist .item").length);
+      setv($("oq"), "");
+    });
+  }).then(function () {
     /* 1b. duplicate BestellNr appends positions */
     click(q('[data-act="newOrder"]'));
     var f = q('#modal form');

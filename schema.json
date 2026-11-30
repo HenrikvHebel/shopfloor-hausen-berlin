@@ -16,7 +16,8 @@
       ["erstellt_von", "Erstellt von", "text"],
       ["erstellt_am", "Erstellt am", "date"],
       ["bemerkung", "Bemerkung", "text"],
-      ["lbnr", "LB-Nr", "text", "optional"]
+      ["lbnr", "LB-Nr", "text", "optional"],
+      ["lief_artnr", "Lieferanten-Art.-Nr.", "text", "optional"]
     ]
   },
   "shipments": {
