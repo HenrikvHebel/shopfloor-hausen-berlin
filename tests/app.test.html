@@ -548,6 +548,67 @@ function scenario() {
     check("Berlin problem written", cell("tblProbleme", r, "problem") === "Interne QS: Schweissnaht Test" && cell("tblProbleme", r, "standort") === "Berlin" && cell("tblProbleme", r, "status") === "offen",
       JSON.stringify(r));
     check("Berlin problem listed", /Interne QS: Schweissnaht Test/.test($("view").textContent));
+
+    /* 8. Berlin: several parts of one order in one package */
+    var ob = TABLES.tblBestellungen;
+    function orow(o) { return ob.header.map(function (h) { return o[h] === undefined ? "" : o[h]; }); }
+    [1, 2, 3].forEach(function (p) {
+      ob.rows.push(orow({ "BestellNr": "4730", "Pos": p, "Artikel": "Teil " + p + " Test", "Menge": 10 * p, "Einheit": "Stk", "Wunschtermin": SFL.addDays(T, 9) }));
+    });
+    click($("reload"));
+    return idle().then(function () { return go("#bestellungen"); });
+  }).then(function () {
+    var b = q('[data-act="shipMulti"][data-b="4730"]');
+    check("Mehrere Teile versenden on order header", b && /Mehrere Teile versenden/.test(b.textContent));
+    check("no multi button on order with one open position", !q('[data-act="shipMulti"][data-b="4711"]'));
+    click(b);
+    var f = q('#modal form');
+    check("multi dialog lists 3 positions prefilled", f.querySelectorAll(".mrow").length === 3 && f.querySelector("[name=m_2]").value === "30", f.querySelectorAll(".mrow").length);
+    f.querySelector("[name=sel_2]").checked = false;
+    setv(f.querySelector("[name=m_1]"), "15");
+    setv(f.querySelector("[name=tracking]"), "DHL-PAKET-TEST");
+    submit(f);
+    return idle();
+  }).then(function () {
+    var rows = dataRows("tblLieferungen").filter(function (r) { return String(cell("tblLieferungen", r, "bestellnr")) === "4730"; });
+    var ids = rows.map(function (r) { return cell("tblLieferungen", r, "lieferid"); });
+    var pid = SFL.paketOf(ids[0] || "");
+    check("multi: 2 lines written", rows.length === 2, rows.length);
+    check("multi: ids share package with -1/-2", ids[0] === pid + "-1" && ids[1] === pid + "-2", ids.join(","));
+    check("multi: quantities and tracking", cell("tblLieferungen", rows[0], "menge_versendet") === 10 && cell("tblLieferungen", rows[1], "menge_versendet") === 15 &&
+      cell("tblLieferungen", rows[1], "tracking") === "DHL-PAKET-TEST" && cell("tblLieferungen", rows[0], "pos") === 1 && cell("tblLieferungen", rows[1], "pos") === 2);
+    check("multi: package id shown", q("#modal .bigid") && q("#modal .bigid").textContent === pid && /Bestellung 4730/.test($("modal").textContent));
+    window.PID = pid;
+    click(q('#modal [data-act="close"]'));
+    return go("#versand");
+  }).then(function () {
+    check("Gesendet shows one package card", new RegExp("Paket " + PID + " – 2 Teile").test($("view").textContent), $("view").textContent.slice(0, 300));
+
+    /* 9. Hausen: receive the whole package */
+    click($("site")); click(q('[data-act="setSite"][data-s="hausen"]'));
+    return go("#eingang");
+  }).then(function () {
+    var b = q('[data-act="receivePkg"][data-p="' + PID + '"]');
+    check("Hausen: one Paket erfassen button", !!b && !q('#view [data-act="receive"][data-id="' + PID + '-1"]'));
+    click(b);
+    var f = q('#modal form');
+    check("package dialog has 2 parts prefilled", f.querySelectorAll(".prow").length === 2 && f.querySelector("[name=me_1]").value === "15");
+    click(f.querySelector('[data-act="pkgAllOk"]'));
+    check("Alle i.O. fills QS and qty", f.querySelector("[name=qs_0]").value === "i.O." && f.querySelector("[name=io_1]").value === "15");
+    setv(f.querySelector("[name=me_1]"), "14");
+    f.querySelector("[name=qs_1]").value = "teilweise";
+    setv(f.querySelector("[name=io_1]"), "12");
+    submit(f);
+    return idle();
+  }).then(function () {
+    var rows = dataRows("tblLieferungen").filter(function (r) { return String(cell("tblLieferungen", r, "bestellnr")) === "4730"; });
+    check("package receipt part 1", SFL.normDate(cell("tblLieferungen", rows[0], "eingangsdatum")) === T && cell("tblLieferungen", rows[0], "menge_erhalten") === 10 &&
+      cell("tblLieferungen", rows[0], "qs_ergebnis") === "i.O." && cell("tblLieferungen", rows[0], "menge_io") === 10 && cell("tblLieferungen", rows[0], "qs_von") === "Test Hausen");
+    check("package receipt part 2", cell("tblLieferungen", rows[1], "menge_erhalten") === 14 && cell("tblLieferungen", rows[1], "qs_ergebnis") === "teilweise" &&
+      cell("tblLieferungen", rows[1], "menge_io") === 12 && cell("tblLieferungen", rows[1], "tracking") === "DHL-PAKET-TEST");
+    check("problem card offered for package", q('#modal form[data-form="problem"]') && q("#modal [name=bezug]").value === "Paket " + PID);
+    click(q('#modal [data-act="close"]'));
+    check("package no longer expected", !q('[data-act="receivePkg"]'));
   });
 }
 

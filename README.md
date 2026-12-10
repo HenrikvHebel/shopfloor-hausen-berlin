@@ -10,8 +10,8 @@ aus derselben Datei/Blatt wie die Teileliste am Raspberry Pi (`Lagerübersicht P
 | Bereich | Wer | Inhalt |
 |---|---|---|
 | Bestellungen | Hausen | Bestellpositionen aus OrgaMax (BestellNr + Pos, S-Nr aus Lagerliste, Menge, Wunschtermin, LB-Nr). Berlin trägt den bestätigten Termin ein. Farben: gelb = teilgeliefert, hellrot = in `due_soon_days` (3) Tagen fällig, kräftig rot = überfällig. |
-| Versand | Berlin (auch Hausen → Berlin) | Jedes Paket inkl. Express wird gemeldet. Die App vergibt eine **LieferID** (`L-JJJJMMTT-NN`), die auf Lieferschein und Paket geschrieben wird. Ohne Bestellung nur mit Grund. |
-| Wareneingang | Hausen | Gezählte Menge, QS-Ergebnis (i.O./teilweise/n.i.O.), Menge i.O., **QS geprüft von**. Pakete ohne Versandmeldung können direkt erfasst werden. |
+| Versand | Berlin (auch Hausen → Berlin) | Jedes Paket inkl. Express wird gemeldet. Die App vergibt eine **LieferID** (`L-JJJJMMTT-NN`), die auf Lieferschein und Paket geschrieben wird. Ohne Bestellung nur mit Grund. **Mehrere Teile versenden** (Berlin, am Bestellkopf): mehrere Positionen einer Bestellung in einem Paket – eine Paketnummer `L-JJJJMMTT-NN`, je Position eine Zeile `…-NN-1`, `…-NN-2`. |
+| Wareneingang | Hausen | Gezählte Menge, QS-Ergebnis (i.O./teilweise/n.i.O.), Menge i.O., **QS geprüft von**. Pakete ohne Versandmeldung können direkt erfasst werden. Pakete mit mehreren Teilen erscheinen als eine Karte → **Paket erfassen** (alle Teile in einem Dialog, „Alle Teile i.O.“). |
 | Probleme | beide | Problemkarten: Problem, Kategorie, Bezug, Verantwortlich, Maßnahme, Termin, Status. |
 | Meeting | beide (Hausen moderiert) | 4 Schritte, ca. 2 min je Schritt: Kennzahlen → Bestellungen & unterwegs (mit Lager Hausen) → Eingänge & QS → Probleme & Protokoll speichern. |
 

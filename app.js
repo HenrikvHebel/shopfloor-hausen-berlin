@@ -186,6 +186,27 @@
     });
   }
 
+  /* Like updateRow for several rows: one re-read, every row must match exactly once, then one write per row. */
+  function updateRows(key, items) {
+    return readTable(key).then(function (rows) {
+      var m = META[key];
+      var jobs = items.map(function (it) {
+        var hit = rows.filter(it.match);
+        if (hit.length !== 1) throw new Error("Datensatz nicht eindeutig gefunden (" + hit.length + ") – bitte Aktualisieren.");
+        return { r: hit[0], patch: it.patch };
+      });
+      return workbook(CFG.shopfloor_share_link).then(function (wb) {
+        return jobs.reduce(function (pr, j) {
+          return pr.then(function () {
+            var addr = colLetter(m.c1) + j.r._row + ":" + colLetter(m.c2) + j.r._row;
+            return graph("PATCH", wb + "/worksheets('" + encodeURIComponent(m.sheet) + "')/range(address='" + addr + "')",
+              { values: [rowValues(key, j.patch, j.r._raw)] });
+          });
+        }, Promise.resolve());
+      });
+    });
+  }
+
   /* Hausen stock, read-only, same sheet and columns as the Pi kiosk app. */
   function loadStock() {
     var st = CFG.stock || {};
@@ -412,6 +433,51 @@
       '</div><div class="acts">' + (acts || "") + "</div></div>";
   }
 
+  /* Shipment lines grouped by package (paketOf), in the order given. */
+  function packages(ships) {
+    var out = [], by = {};
+    ships.forEach(function (s) {
+      var p = S.paketOf(s.lieferid);
+      if (!by[p]) { by[p] = []; out.push(p); }
+      by[p].push(s);
+    });
+    return out.map(function (p) { return { id: p, ships: by[p] }; });
+  }
+  /* One card per package: a single line keeps its normal card, several lines get one package card. */
+  function pkgList(ships, lm, actsFn, emptyText) {
+    return list(packages(ships).map(function (pk) {
+      var acts = actsFn ? actsFn(pk) : "";
+      return pk.ships.length > 1 ? pkgCard(pk, lm, acts) : shipCard(pk.ships[0], lm, acts);
+    }), emptyText);
+  }
+  function receiveBtn(pk) {
+    return pk.ships.length > 1 ?
+      '<button class="btn sm pri" data-act="receivePkg" data-p="' + esc(pk.id) + '">Paket erfassen</button>' :
+      '<button class="btn sm pri" data-act="receive" data-id="' + esc(pk.ships[0].lieferid) + '">Eingang erfassen</button>';
+  }
+  function pkgCard(pk, lm, acts) {
+    var ss = pk.ships, s0 = ss[0], chips = chip(s0.richtung || "–", "info");
+    if (ss.some(function (s) { return S.yes(s.express); })) chips += chip("Express", "info");
+    if (!ss.every(S.isReceived)) {
+      var d = S.daysBetween(S.normDate(s0.versanddatum), today());
+      chips += chip("unterwegs" + (s0.versanddatum ? " seit " + d + " T." : ""), d > 3 ? "warn" : "");
+    }
+    var cl = ss.map(shipCls);
+    var cls = cl.indexOf("bad") >= 0 ? "bad" : cl.indexOf("warn") >= 0 ? "warn" : cl.every(function (c) { return c === "good"; }) ? "good" : "";
+    var nrs = [];
+    ss.forEach(function (s) { if (s.bestellnr && nrs.indexOf(s.bestellnr) < 0) nrs.push(s.bestellnr); });
+    var rows = ss.map(function (s) {
+      var r = s.qs_ergebnis;
+      return "<li><b>" + esc(s.bestellnr ? "Pos " + s.pos : "–") + "</b> " + esc(shipArtikel(s, lm) || "?") + ": " + qty(s.menge_versendet) +
+        (S.isReceived(s) ? " · erhalten " + qty(s.menge_erhalten) + " · " + (r ? "QS " + esc(r) : "QS offen") : "") + "</li>";
+    }).join("");
+    return '<div class="item ' + cls + '"><div class="top"><span class="title">Paket ' + esc(pk.id) + " – " + ss.length + " Teile</span>" + chips +
+      '</div><div class="grid">' + g("Bestellung", esc(nrs.join(", ") || "–")) +
+      g("Versendet", esc(fd(s0.versanddatum) || "?")) + g("Versendet von", esc(s0.versendet_von || "–")) +
+      (s0.tracking ? g("Paket/Tracking", esc(s0.tracking)) : "") + '</div><ul class="plist">' + rows + "</ul>" +
+      '<div class="acts">' + (acts || "") + "</div></div>";
+  }
+
   var URG = { hoch: 0, mittel: 1, niedrig: 2 };
   function probCard(p) {
     var late = p.status !== "erledigt" && p.termin && p.termin < today();
@@ -502,10 +568,9 @@
       var tr = D.shipments.filter(function (s) { return !S.isReceived(s); }).sort(function (a, b) {
         return (a.versanddatum || "") < (b.versanddatum || "") ? -1 : 1;
       });
-      h += "<h3>Unterwegs</h3>" + list(tr.map(function (s) {
-        return shipCard(s, lm, '<button class="btn sm pri" data-act="receive" data-id="' + esc(s.lieferid) + '">Eingang erfassen</button>' +
-          probBtn("Lieferung " + s.lieferid, "Termin"));
-      }), "Nichts unterwegs.");
+      h += "<h3>Unterwegs</h3>" + pkgList(tr, lm, function (pk) {
+        return receiveBtn(pk) + probBtn((pk.ships.length > 1 ? "Paket " : "Lieferung ") + pk.id, "Termin");
+      }, "Nichts unterwegs.");
     } else if (M.step === 2) {
       var rc = D.shipments.filter(function (s) { var d = S.normDate(s.eingangsdatum); return d && d >= per.from; })
         .sort(function (a, b) { return a.eingangsdatum < b.eingangsdatum ? 1 : -1; });
@@ -579,6 +644,8 @@
       '<span class="muted">' + mine.length + " Pos." + (nOpen < mine.length ? " · " + nOpen + " offen" : "") +
       (dues.length ? " · " + (conf ? "Termin " : "Wunsch ") + esc(S.fmtDate(dues[0])) + (conf ? " ✓" : "") : "") +
       (lb ? " · LB-Nr " + esc(lb) : "") + "</span>" +
+      (SITE === "berlin" && gl.filter(function (l) { return !l.done && l.open - l.transit > 0; }).length > 1 ?
+        '<button class="btn sm pri" data-act="shipMulti" data-b="' + esc(nr) + '">Mehrere Teile versenden</button>' : "") +
       (rem ? '<span class="orem">' + esc(rem) + "</span>" : "") +
       '</div><div class="obody"' + (open ? "" : " hidden") + '><div class="list">' + cards.join("") + "</div></div></div>";
   }
@@ -616,7 +683,7 @@
     return '<div class="bar"><h2 class="grow" style="margin:0">Gesendet</h2>' +
       '<button class="btn sm" data-act="shipFree">Paket ohne Bestellung melden</button></div>' +
       '<p class="muted">Die letzten 20 Pakete nach Hausen.</p>' +
-      list(sent.map(function (s) { return shipCard(s, lm, ""); }), "Noch nichts gesendet.");
+      pkgList(sent, lm, null, "Noch nichts gesendet.");
   }
 
   function viewSite() {
@@ -654,9 +721,7 @@
       .sort(function (a, b) { return a.eingangsdatum < b.eingangsdatum ? 1 : -1; });
     return '<div class="bar"><h2 class="grow" style="margin:0">Wareneingang & QS</h2>' +
       '<button class="btn pri" data-act="receiveNew">+ Paket ohne Versandmeldung</button></div>' +
-      "<h3>Erwartet (unterwegs)</h3>" + list(tr.map(function (s) {
-        return shipCard(s, lm, '<button class="btn sm pri" data-act="receive" data-id="' + esc(s.lieferid) + '">Eingang erfassen</button>');
-      }), "Keine Pakete unterwegs.") +
+      "<h3>Erwartet (unterwegs)</h3>" + pkgList(tr, lm, receiveBtn, "Keine Pakete unterwegs.") +
       "<h3>Eingänge der letzten 14 Tage</h3>" + list(rc.map(function (s) {
         return shipCard(s, lm, '<button class="btn sm" data-act="receive" data-id="' + esc(s.lieferid) + '">' + (s.qs_ergebnis ? "Ändern" : "QS erfassen") + "</button>" +
           probBtn("Lieferung " + s.lieferid, "Qualität"));
@@ -781,6 +846,51 @@
       '<div class="row2">' + field("Paket/Tracking (optional)", '<input name="tracking">') +
       '<div class="f"><label>&nbsp;</label><label class="chk"><input type="checkbox" name="express"' + (S.yes(l.order.express) ? " checked" : "") + "> Express</label></div></div>",
       "Senden"));
+  }
+
+  /* Berlin: several positions of one order in one package. */
+  function modalShipMulti(nr) {
+    var gl = lines().filter(function (l) { return l.bestellnr === nr && !l.done && l.open - l.transit > 0; })
+      .sort(function (a, b) { return a.pos - b.pos; });
+    if (!gl.length) return toast("Keine offenen Positionen – bitte Aktualisieren.", true);
+    var rows = gl.map(function (l, i) {
+      return '<div class="mrow"><label class="chk"><input type="checkbox" name="sel_' + i + '" checked><span><b>Pos ' + esc(l.pos) + "</b> " + esc(l.artikel) +
+        (l.lbnr ? ' <span class="muted">· LB-Nr ' + esc(l.lbnr) + "</span>" : "") + "</span></label>" +
+        '<input type="hidden" name="k_' + i + '" value="' + esc(l.key) + '">' +
+        '<input name="m_' + i + '" type="number" min="0" step="any" inputmode="decimal" value="' + esc(Math.max(0, l.open - l.transit)) + '" aria-label="Menge Pos ' + esc(l.pos) + '">' +
+        '<span class="muted">' + esc(l.einheit) + "</span></div>";
+    }).join("");
+    openModal(modalShell("Mehrere Teile versenden: " + nr, "shipMulti",
+      '<input type="hidden" name="bestellnr" value="' + esc(nr) + '"><input type="hidden" name="n" value="' + gl.length + '">' +
+      '<p class="muted">Alles ankreuzen, was zusammen in dieses Paket kommt, und die Mengen prüfen.</p>' +
+      '<div class="mlist">' + rows + "</div>" +
+      '<div class="row2">' + field("Versanddatum", '<input name="versanddatum" type="date" required value="' + today() + '">') +
+      field("Paket/Tracking (optional)", '<input name="tracking">') + "</div>" +
+      '<label class="chk f"><input type="checkbox" name="express"' + (gl.some(function (l) { return S.yes(l.order.express); }) ? " checked" : "") + "> Express</label>",
+      "Senden"));
+  }
+
+  /* Hausen: whole package in one dialog, one row per part. */
+  function modalReceivePkg(pid) {
+    var ss = D.shipments.filter(function (s) { return S.paketOf(s.lieferid) === pid && !S.isReceived(s); });
+    if (!ss.length) return toast("Paket nicht gefunden – bitte Aktualisieren.", true);
+    var lm = lineMap(lines());
+    var rows = ss.map(function (s, i) {
+      return '<div class="prow"><div><b>' + esc(s.bestellnr ? s.bestellnr + " / " + s.pos : "–") + "</b> " + esc(shipArtikel(s, lm) || "?") +
+        ' <span class="muted">· versendet ' + (S.hasNum(s.menge_versendet) ? qty(s.menge_versendet) : "?") + "</span></div>" +
+        '<input type="hidden" name="id_' + i + '" value="' + esc(s.lieferid) + '">' +
+        '<div class="row3">' + field("Erhalten (gezählt)", '<input name="me_' + i + '" type="number" min="0" step="any" inputmode="decimal" required value="' +
+          esc(S.hasNum(s.menge_versendet) ? s.menge_versendet : "") + '">') +
+        field("QS", '<select name="qs_' + i + '">' + options(SCHEMA.lists.qs_ergebnis, "", "QS folgt") + "</select>") +
+        field("Menge i.O.", '<input name="io_' + i + '" type="number" min="0" step="any" inputmode="decimal">') + "</div></div>";
+    }).join("");
+    openModal(modalShell("Paket " + pid + " erfassen", "receivePkg",
+      '<input type="hidden" name="pid" value="' + esc(pid) + '"><input type="hidden" name="n" value="' + ss.length + '">' +
+      '<p class="muted">' + ss.length + " Teile. Je Teil die gezählte Menge eintragen und das QS-Ergebnis wählen.</p>" +
+      '<div class="row2">' + field("Eingangsdatum", '<input name="eingangsdatum" type="date" required value="' + today() + '">') +
+      field("QS geprüft von", '<input name="qs_von" value="' + esc(userName()) + '">') + "</div>" +
+      '<div class="bar"><button class="btn sm" type="button" data-act="pkgAllOk">Alle Teile i.O.</button></div>' +
+      rows + field("QS-Bemerkung", '<input name="qs_bemerkung">')));
   }
 
   function modalConfirmDate(key) {
@@ -923,6 +1033,52 @@
       d.richtung = S.DIR_BH; d.line = d.key;
       return FORMS.ship(f, d);
     },
+    shipMulti: function (f, d) {
+      var n = parseInt(d.n, 10) || 0, lm = lineMap(lines()), items = [], over = [], pid;
+      if (!S.normDate(d.versanddatum)) throw new Error("Versanddatum angeben.");
+      for (var i = 0; i < n; i++) {
+        if (!d["sel_" + i]) continue;
+        var l = lm[d["k_" + i]], m = d["m_" + i];
+        if (!l) throw new Error("Bestellposition nicht gefunden – bitte Aktualisieren.");
+        if (!S.hasNum(m) || S.num(m) <= 0) throw new Error("Pos " + l.pos + ": Menge > 0 eintragen oder Haken entfernen.");
+        if (S.num(m) > l.open - l.transit) over.push("Pos " + l.pos);
+        items.push({ l: l, menge: S.num(m) });
+      }
+      if (!items.length) throw new Error("Mindestens eine Position ankreuzen.");
+      if (over.length && !confirm("Menge größer als offen bei " + over.join(", ") + ". Trotzdem melden?")) throw new Error("Abgebrochen.");
+      return readTable("shipments").then(function (rows) {
+        pid = S.nextLieferId(rows, S.normDate(d.versanddatum));
+        return addRows("shipments", items.map(function (it, i) {
+          return { lieferid: items.length > 1 ? pid + "-" + (i + 1) : pid, richtung: S.DIR_BH, bestellnr: it.l.bestellnr, pos: it.l.pos,
+                   artikel: it.l.artikel, versanddatum: d.versanddatum, menge_versendet: it.menge, express: d.express,
+                   tracking: d.tracking, versendet_von: userName() };
+        }));
+      }).then(function () {
+        busy(false);
+        openModal("<h2>Versand gemeldet</h2><p>Bitte auf Lieferschein und Paket schreiben:</p>" +
+          '<div class="bigid">' + esc(pid) + "</div>" +
+          '<div class="bigid" style="font-size:22px">Bestellung ' + esc(d.bestellnr) + "</div>" +
+          '<p class="muted" style="text-align:center">' + items.map(function (it) { return "Pos " + esc(it.l.pos) + ": " + qty(it.menge, it.l.einheit); }).join(" · ") + "</p>" +
+          '<div class="bar"><button class="btn pri" type="button" data-act="close">OK</button></div>');
+        toast("Paket " + pid + " gespeichert (" + items.length + " Pos.)");
+        loadAll();
+      });
+    },
+    receivePkg: function (f, d) {
+      var n = parseInt(d.n, 10) || 0, items = [], bad = false;
+      if (!S.normDate(d.eingangsdatum)) throw new Error("Eingangsdatum angeben.");
+      for (var i = 0; i < n; i++) {
+        var r = { eingangsdatum: d.eingangsdatum, menge_erhalten: d["me_" + i], qs_ergebnis: d["qs_" + i], menge_io: d["io_" + i],
+                  qs_von: d.qs_von, qs_bemerkung: d.qs_bemerkung };
+        try { checkReceipt(r); } catch (e) { throw new Error("Teil " + (i + 1) + ": " + e.message); }
+        if (r.qs_ergebnis === "n.i.O." || r.qs_ergebnis === "teilweise") bad = true;
+        items.push({ id: d["id_" + i], patch: receiptPatch(r) });
+      }
+      return updateRows("shipments", items.map(function (it) {
+        return { match: function (row) { return row.lieferid === it.id; }, patch: it.patch };
+      })).then(function () { return afterSave("Paket " + d.pid + " erfasst (" + n + " Teile)."); })
+        .then(function () { if (bad) askProblem({ qs_ergebnis: "n.i.O." }, "Paket " + d.pid); });
+    },
     confirmDate: function (f, d) {
       if (!S.normDate(d.bestaetigt)) throw new Error("Datum angeben.");
       return updateRow("orders", function (r) { return S.lineKey(r.bestellnr, r.pos) === d.key; }, { bestaetigt: d.bestaetigt })
@@ -1064,6 +1220,15 @@
     rmLine: function (el) { var p = el.parentNode; if (p.parentNode.children.length > 1) p.parentNode.removeChild(p); },
     editOrder: function (el) { modalEditOrder(el.getAttribute("data-k")); },
     shipLine: function (el) { modalShipLine(el.getAttribute("data-k")); },
+    shipMulti: function (el) { modalShipMulti(el.getAttribute("data-b")); },
+    receivePkg: function (el) { modalReceivePkg(el.getAttribute("data-p")); },
+    pkgAllOk: function (el) {
+      var f = el.closest("form"), n = parseInt(f.querySelector("[name=n]").value, 10) || 0;
+      for (var i = 0; i < n; i++) {
+        f.querySelector('[name="qs_' + i + '"]').value = "i.O.";
+        f.querySelector('[name="io_' + i + '"]').value = f.querySelector('[name="me_' + i + '"]').value;
+      }
+    },
     confirmDate: function (el) { modalConfirmDate(el.getAttribute("data-k")); },
     shipFree: modalShipFree,
     setSite: function (el) {

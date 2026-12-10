@@ -91,6 +91,10 @@ try {
   eq("no data -> neutral", empty[0].ok, null);
 
   eq("nextLieferId first", S.nextLieferId([], "2026-11-06"), "L-20261106-01");
+  eq("paketOf part", S.paketOf("L-20261210-06-2"), "L-20261210-06");
+  eq("paketOf single", S.paketOf("L-20261210-06"), "L-20261210-06");
+  eq("paketOf other", S.paketOf("X-1"), "X-1");
+  eq("nextLieferId after package", S.nextLieferId([{ lieferid: "L-20261210-06-1" }, { lieferid: "L-20261210-06-2" }], "2026-12-10"), "L-20261210-07");
   eq("nextLieferId next", S.nextLieferId([{ lieferid: "L-20261106-01" }, { lieferid: "L-20261106-07" }, { lieferid: "L-20261105-09" }], "2026-11-06"), "L-20261106-08");
   eq("nextProblemNr", S.nextProblemNr(probs), 4);
   eq("period default", S.meetingPeriod([], T), { from: "2026-10-30", to: T, last: "" });

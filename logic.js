@@ -212,6 +212,12 @@
     return base + pad(max + 1);
   }
 
+  /* Package of a shipment line: lines sent together share "L-YYYYMMDD-NN" plus "-1", "-2", ... */
+  function paketOf(lieferid) {
+    var id = str(lieferid), m = /^(L-\d{8}-\d+)-\d+$/.exec(id);
+    return m ? m[1] : id;
+  }
+
   function nextProblemNr(problems) {
     var max = 0;
     (problems || []).forEach(function (p) { max = Math.max(max, num(p.nr)); });
@@ -232,7 +238,7 @@
     DIR_BH: DIR_BH, normDate: normDate, fmtDate: fmtDate, isoOf: isoOf, num: num, hasNum: hasNum, yes: yes,
     str: str, lineKey: lineKey, daysBetween: daysBetween, addDays: addDays, isReceived: isReceived,
     okQty: okQty, deriveLines: deriveLines, hasFlag: hasFlag, sortLines: sortLines, kpis: kpis,
-    fmtKpi: fmtKpi, parseLbNr: parseLbNr, nextLieferId: nextLieferId, nextProblemNr: nextProblemNr, meetingPeriod: meetingPeriod
+    fmtKpi: fmtKpi, parseLbNr: parseLbNr, nextLieferId: nextLieferId, paketOf: paketOf, nextProblemNr: nextProblemNr, meetingPeriod: meetingPeriod
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.SFL = api;
